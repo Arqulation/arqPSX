@@ -85,9 +85,9 @@ struct Glr {
 	// pass's area in VRAM pixels (x0, y0, x1, y1).
 	bool tight, transient;
 	int32_t area[4];
-	// Mali keeps a pass's targets in its tiles, so tight passes and transient MSAA are on there unless
-	// GLR_WHOLE_PASSES says otherwise.
-	bool mali;
+	// Mali and PowerVR keep a pass's targets in their tiles and load and store them around each pass, so
+	// tight passes and transient MSAA are on there unless GLR_WHOLE_PASSES says otherwise.
+	bool tiler;
 	GfxTexture* depth;  // the PGXP depth buffer at scale, with the draw target's sample count (NULL: none)
 	int32_t depthClip[4];  // the drawing area its depth is for. A new area starts with no depth
 	bool passOpen;
@@ -139,8 +139,9 @@ struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSiz
 	struct Glr* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
 	r->device = device;
-	r->mali = strstr(gfxCaps(device)->renderer, "Mali") != NULL;
-	r->tight = r->mali;
+	const char* const gpu = gfxCaps(device)->renderer;
+	r->tiler = strstr(gpu, "Mali") || strstr(gpu, "PowerVR");
+	r->tight = r->tiler;
 	r->scale = scale < 1 ? 1 : scale > 16 ? 16 : scale;
 	r->vertices = malloc(VERTICES * sizeof *r->vertices);
 	r->staging = malloc(1024 * 512 * 4);
@@ -1071,7 +1072,7 @@ static void surfaces(struct Glr* r) {
 	endPass(r);
 	int samples = r->options & GLR_MSAA_MASK ? 1 << ((r->options & GLR_MSAA_MASK) >> GLR_MSAA_SHIFT) : 1;
 	while (samples > 1 && samples > gfxCaps(r->device)->maxSamples) samples >>= 1;
-	bool const tiler = r->mali && !(r->options & GLR_WHOLE_PASSES);
+	bool const tiler = r->tiler && !(r->options & GLR_WHOLE_PASSES);
 	bool const transient = samples > 1 && ((r->options & GLR_MSAA_TRANSIENT) || tiler);
 	bool const depth = r->options & GLR_DEPTH, again = samples != (r->samples ? r->samples : 1) || transient != r->transient;
 	int32_t const w = 1024 * r->scale, h = 512 * r->scale;
