@@ -1,16 +1,16 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-// The AArch64 backend of jit.c, instruction for instruction what jit_x64.h emits.
+// The AArch64 backend of jit.c, instruction for instruction what jit/x64/backend.c emits.
 //
 // Registers: x19 = p, x20 = the frame's limit, x21 = p->cycles, x22 = the limit (the next event or
 // the frame's limit, whichever is first), x23 = RAM, x24 = the page table (the block table after it), x25 = the scratchpad,
 // x26 = cpu.absorb. w0-w13 are scratch (the state's primitives use w0-w2 only); calls into C keep
 // x19-x28. The Fast and Balanced modes' blocks keep guest registers in x27, x28, w14, w15 and w17.
 
+#include "../../jit-internal.h"
 #include "a64/emit.h"
 
-enum { SPLIT_COLD = 1 };
 enum { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17, X19 = 19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30 };
 
 #define OFF(f) ((unsigned) offsetof(struct Psx, f))
@@ -86,9 +86,6 @@ static void loadGpr(struct Emitter* e, int host, int reg) {
 		aMov(e, host, ZR);
 	}
 }
-
-enum { FAST_JIT = 1 };  // this backend has the Fast and Balanced modes' code
-enum { IDLE_LOOPS = 1 };  // an idle loop's way back to itself calls jitIdle
 
 struct Compile {
 	struct Emitter e;
@@ -454,7 +451,7 @@ static void bCheck(struct Compile* k, int bound, bool gte, int reads, int next) 
 }
 
 // Before instruction i, the first of the block's line k: on while the line's generation is the one
-// it was last found as compiled at (see jit_x64.h).
+// it was last found as compiled at (see jit/x64/backend.c).
 static void bLineCheck(struct Compile* k, struct Block* b, int line, int i) {
 	struct Emitter* e = &k->e;
 	uint32_t pc = b->pc + 4 * i;
@@ -810,18 +807,18 @@ static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 	return e->p > e->end || k->overflow ? NULL : e->p;
 }
 
-static void flushCode(uint8_t* start, uint8_t* end) {
+void backendFlush(uint8_t* start, uint8_t* end) {
 	__builtin___clear_cache((char*) start, (char*) end);
 }
 
 // A link's branch at site straight to a block, or back to the link's way through its cell.
-static void bPatchExit(uint8_t* site, uint8_t* to) {
+void backendPatchJump(uint8_t* site, uint8_t* to) {
 	patchBranch(site, to);
-	flushCode(site, site + 4);
+	backendFlush(site, site + 4);
 }
 
-static void bUnpatchExit(uint8_t* site) {
-	bPatchExit(site, site + 4);
+void backendUnpatchJump(uint8_t* site) {
+	backendPatchJump(site, site + 4);
 }
 
 // The instructions.
@@ -1425,7 +1422,7 @@ static void waitGte(struct Emitter* e) {
 	aCselX(e, X21, X0, X21, C_LT);
 }
 
-// The GTE usable (see jit_x64.h).
+// The GTE usable (see jit/x64/backend.c).
 static void cop2Usable(struct Compile* k) {
 	if (k->cop2) return;
 	aLdr(&k->e, X0, X19, OFF(cpu.sr));
@@ -1433,7 +1430,7 @@ static void cop2Usable(struct Compile* k) {
 	k->cop2 = k->cop2Once;
 }
 
-// LWC2/SWC2 (see jit_x64.h). Calls keep x19-x28 only, so SWC2 keeps its address on the stack across
+// LWC2/SWC2 (see jit/x64/backend.c). Calls keep x19-x28 only, so SWC2 keeps its address on the stack across
 // the GTE call.
 static void emitGteMemory(struct Compile* k, uint32_t instr, int pending) {
 	struct Emitter* e = &k->e;
@@ -1526,8 +1523,8 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 	cacheReload(k);
 }
 
-// The way in, the way out and the dispatcher, as jit_x64.h has them.
-static void emitShared(struct Psx* p, struct Jit* j) {
+// The way in, the way out and the dispatcher, as jit/x64/backend.c has them.
+void backendStubs(struct Psx* p, struct Jit* j) {
 	struct Emitter e = { j->arena, j->arena, j->arena + ARENA_SIZE };
 	j->enter = (void (*)(struct Psx*, int64_t, uint8_t*)) (void*) e.p;
 	aPush(&e, X29, X30, 96);
@@ -1643,3 +1640,5 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
 	j->chunkEnd = 0;
 }
+
+#include "../../jit-compile.h"

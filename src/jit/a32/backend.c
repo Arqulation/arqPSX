@@ -8,6 +8,7 @@
 // r8 = RAM, r9 = the page table (the block table after it), r10 = codePage, r11 the primitives' own.
 // r0-r3, r12 and lr are scratch. The frame's limit is at [sp], and [sp, #8] keeps a word across a call.
 
+#include "../../jit-internal.h"
 #include "a32/emit.h"
 
 enum { RP = R4, RC = R5, RL = R6, RH = R7, RM = R8, RT = R9, RK = R10, RX = R11 };
@@ -20,11 +21,6 @@ _Static_assert(offsetof(struct Psx, nextEvent) - offsetof(struct Psx, cycles) < 
 _Static_assert(offsetof(struct Psx, dmaSteal) - offsetof(struct Psx, cycles) < 4096, "dmaSteal within reach of r7");
 _Static_assert(offsetof(struct Psx, cycles) - offsetof(struct Psx, cpu.icacheGen) < 4096, "icacheGen within reach of r7");
 _Static_assert(offsetof(struct Psx, cpu.absorb) % 4 == 0, "absorb read by LDM");
-
-enum { FAST_JIT = 1 };  // this backend has the Fast mode's code
-enum { IDLE_LOOPS = 0 };  // (jitIdle isn't called here yet)
-
-enum { SPLIT_COLD = 0 };
 
 struct Compile {
 	struct Emitter e;
@@ -587,19 +583,19 @@ static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 	return e->p > e->end ? NULL : e->p;
 }
 
-static void flushCode(uint8_t* start, uint8_t* end) {
+void backendFlush(uint8_t* start, uint8_t* end) {
 	__builtin___clear_cache((char*) start, (char*) end);
 }
 
 // A link's jump (its B at site) straight to a block, or back to the link's way through its cell.
-static void bPatchExit(uint8_t* site, uint8_t* to) {
+void backendPatchJump(uint8_t* site, uint8_t* to) {
 	patchBranch(site, to);
-	flushCode(site, site + 4);
+	backendFlush(site, site + 4);
 }
 
-static void bUnpatchExit(uint8_t* site) {
+void backendUnpatchJump(uint8_t* site) {
 	patchBranch(site, site + 4);
-	flushCode(site, site + 4);
+	backendFlush(site, site + 4);
 }
 
 // The instructions.
@@ -1127,7 +1123,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 // the dispatcher a block ends with, which goes straight on to the next block while the limit allows
 // and the next block's lines are as it last found them, into its clean version when nothing hides
 // any load time and no load is in flight.
-static void emitShared(struct Psx* p, struct Jit* j) {
+void backendStubs(struct Psx* p, struct Jit* j) {
 	struct Emitter e = { j->arena, j->arena, j->arena + ARENA_SIZE };
 	(void) p;
 	// (p in r0, the limit in r2 and r3, the code on the stack)
@@ -1195,3 +1191,5 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
 	j->chunkEnd = 0;
 }
+
+#include "../../jit-compile.h"

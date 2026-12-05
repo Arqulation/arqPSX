@@ -7,17 +7,13 @@
 // the frame's limit, whichever is first), r12 = the block table, r15 = RAM. rax, rcx, rdx, rsi, rdi
 // and r8 are scratch.
 
+#include "../../jit-internal.h"
 #include "x64/emit.h"
 
 #define P(f) M(RBX, (int32_t) offsetof(struct Psx, f))
 #define GPR(i) M(RBX, (int32_t) (offsetof(struct Psx, cpu.r) + 4 * (i)))
 #define ABSORB(i) M(RBX, (int32_t) (offsetof(struct Psx, cpu.absorb) + (i)))
 #define ABSORB_AT(reg) MI(RBX, reg, 1, (int32_t) offsetof(struct Psx, cpu.absorb))
-
-enum { FAST_JIT = 1 };  // this backend has the Fast mode's code
-enum { IDLE_LOOPS = 0 };  // (jitIdle isn't called here yet)
-
-enum { SPLIT_COLD = 0 };
 
 struct Compile {
 	struct Emitter e;
@@ -469,15 +465,15 @@ static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 	return e->p > e->end ? NULL : e->p;
 }
 
-static void flushCode(uint8_t* start, uint8_t* end) {
+void backendFlush(uint8_t* start, uint8_t* end) {
 }
 
 // A link's jump (its rel32 at site) straight to a block, or back to the link's way through its cell.
-static void bPatchExit(uint8_t* site, uint8_t* to) {
+void backendPatchJump(uint8_t* site, uint8_t* to) {
 	patchRel32(site, to);
 }
 
-static void bUnpatchExit(uint8_t* site) {
+void backendUnpatchJump(uint8_t* site) {
 	patchRel32(site, site + 4);
 }
 
@@ -1012,7 +1008,7 @@ static void emitGte(struct Compile* k, uint32_t instr, int pending) {
 // the dispatcher a block ends with, which goes straight on to the next block while the limit allows
 // and the next block's lines are as it last found them, into its clean version when nothing hides
 // any load time and no load is in flight.
-static void emitShared(struct Psx* p, struct Jit* j) {
+void backendStubs(struct Psx* p, struct Jit* j) {
 	struct Emitter e = { j->arena, j->arena, j->arena + ARENA_SIZE };
 	j->enter = (void (*)(struct Psx*, int64_t, uint8_t*)) (void*) e.p;
 	xPush(&e, RBX); xPush(&e, RBP); xPush(&e, R12); xPush(&e, R13); xPush(&e, R14); xPush(&e, R15);
@@ -1083,3 +1079,5 @@ static void emitShared(struct Psx* p, struct Jit* j) {
 	j->used = (size_t) (e.p - j->arena + 15) & ~(size_t) 15;
 	j->chunkEnd = 0;
 }
+
+#include "../../jit-compile.h"
