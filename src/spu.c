@@ -93,6 +93,19 @@
 #endif
 #include "psx.h"
 
+#if defined(__ARM_NEON)
+// The four lanes added (ARMv7 has no across-lanes add).
+static inline int32_t addLanes(int32x4_t v)
+{
+#if defined(__aarch64__)
+ return vaddvq_s32(v);
+#else
+ const int32x2_t h = vadd_s32(vget_low_s32(v), vget_high_s32(v));
+ return vget_lane_s32(vpadd_s32(h, h), 0);
+#endif
+}
+#endif
+
 static struct Psx* P;
 
 #define MDFN_LIKELY(x) __builtin_expect(!!(x), 1)
@@ -1144,7 +1157,7 @@ static INLINE int32_t Reverb4422(const int16_t *src)
  acc = vmlal_s16(acc, vget_low_s16(b.val[0]), vld1_s16(ResampTable + 8));
  acc = vmlal_s16(acc, vget_high_s16(b.val[0]), vld1_s16(ResampTable + 12));
  acc = vmlal_s16(acc, c.val[0], vld1_s16(ResampTable + 16));
- out = vaddvq_s32(acc);
+ out = addLanes(acc);
 #else
  for(unsigned i = 0; i < 20; i++)
   out += ResampTable[i] * src[i * 2];
@@ -1177,7 +1190,7 @@ static INLINE int32_t Reverb2244(const int16_t *src, bool phase)
   int32x4_t acc = vmull_s16(vld1_s16(src), vld1_s16(ResampTable));
   for(unsigned i = 4; i < 20; i += 4)
    acc = vmlal_s16(acc, vld1_s16(src + i), vld1_s16(ResampTable + i));
-  out = vaddvq_s32(acc);
+  out = addLanes(acc);
 #else
   for(unsigned i = 0; i < 20; i++)
    out += ResampTable[i] * src[i];
@@ -1432,7 +1445,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
      const int16_t w4[4] = { voice->DecodeBuffer[si], voice->DecodeBuffer[(si + 1) & 0x1F], voice->DecodeBuffer[(si + 2) & 0x1F], voice->DecodeBuffer[(si + 3) & 0x1F] };
      s4 = vld1_s16(w4);
     }
-    voice_pvs = vaddvq_s32(vmull_s16(s4, vld1_s16(FIR_Table[pi]))) >> 15;
+    voice_pvs = addLanes(vmull_s16(s4, vld1_s16(FIR_Table[pi]))) >> 15;
 #else
     voice_pvs = ((voice->DecodeBuffer[(si + 0) & 0x1F] * FIR_Table[pi][0]) +
 	         (voice->DecodeBuffer[(si + 1) & 0x1F] * FIR_Table[pi][1]) +
