@@ -116,7 +116,7 @@ enum { GLR_BILINEAR = 1, GLR_SCALED_DITHER = 2, GLR_NO_DITHER = 4, GLR_TRUE_COLO
 // multisampled VRAM lives for one pass and never goes to memory, because a tiler keeps it in its tiles. It is
 // seeded from VRAM's image when the pass begins and resolved into it when the pass ends. An edge's samples
 // are merged at that point, so blending over the edge later sees the merged color.
-// Both are the default on Mali, and GLR_WHOLE_PASSES turns them off there.
+// Both are the default on Mali and PowerVR, and GLR_WHOLE_PASSES turns them off there.
 void glrOptions(struct Glr*, int options);
 // Where primitives are listed as they come (for tests), or NULL.
 extern FILE* glrLogFile;
