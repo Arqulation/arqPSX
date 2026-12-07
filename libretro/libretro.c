@@ -219,6 +219,19 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Exact times the CPU, GPU and DMA most closely. Balanced and Fast time them more coarsely, for speed. "
 		"Applies when a game next starts.",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
+	{ "arq_psx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
+		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
+	{ "arq_psx_ntsc", "Force 60 Hz (NTSC)", NULL,
+		"PAL games at NTSC timing. Most run faster, as on an NTSC console. Applies when a game next starts.", NULL, "system", OFF_ON, "Off" },
+	{ "arq_psx_bios", "BIOS", NULL,
+		"The BIOS file in the system folder. Auto picks one for the game's region, or arqPSX's own open "
+		"BIOS when there is none. Changing this restarts the running game immediately.",
+		NULL, "system",
+		{ { "Auto", NULL }, { "Open BIOS", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
+		  { "scph7002.bin", NULL }, { "scph7000.bin", NULL }, { "scph1001.bin", NULL }, { "scph1002.bin", NULL }, { "scph1000.bin", NULL },
+		  { "scph101.bin", NULL }, { "scph102.bin", NULL }, { "scph100.bin", NULL }, { "psxonpsp660.bin", NULL }, { NULL, NULL } },
+		"Auto" },
+	{ "arq_psx_fast_boot", "Fast Boot", NULL, "Skips the BIOS intro.", NULL, "system", OFF_ON, "Off" },
 	{ "arq_psx_cpu", "CPU Emulation", NULL,
 		"The recompiler is much faster; the interpreter is there for checking a problem. Applies when a game "
 		"next starts.",
@@ -230,63 +243,33 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "50%", NULL }, { "75%", NULL }, { "100%", NULL }, { "125%", NULL }, { "150%", NULL }, { "175%", NULL }, { "200%", NULL },
 		  { "250%", NULL }, { "300%", NULL }, { "350%", NULL }, { "400%", NULL }, { NULL, NULL } },
 		"100%" },
-	{ "arq_psx_frame_skip", "Frame Skip", NULL,
-		"Leaves out drawing frames to keep up: Auto when the sound is about to run short, or this many "
-		"after each frame drawn. Fast and Balanced only, not in netplay.",
-		NULL, "system", { { "Off", NULL }, { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { NULL, NULL } }, "Off" },
-	{ "arq_psx_region", "Region", NULL, "Auto takes it from the disc. Applies when a game next starts.", NULL, "system",
-		{ { "Auto", NULL }, { "NTSC-U", "NTSC-U (America)" }, { "NTSC-J", "NTSC-J (Japan)" }, { "PAL", "PAL (Europe)" }, { NULL, NULL } }, "Auto" },
-	{ "arq_psx_bios", "BIOS", NULL,
-		"The BIOS file in the system folder. Auto picks one for the game's region, or arqPSX's own open "
-		"BIOS when there is none. Changing this restarts the running game immediately.",
-		NULL, "system",
-		{ { "Auto", NULL }, { "Open BIOS", NULL }, { "scph5501.bin", NULL }, { "scph5502.bin", NULL }, { "scph5500.bin", NULL }, { "scph7001.bin", NULL },
-		  { "scph7002.bin", NULL }, { "scph7000.bin", NULL }, { "scph1001.bin", NULL }, { "scph1002.bin", NULL }, { "scph1000.bin", NULL },
-		  { "scph101.bin", NULL }, { "scph102.bin", NULL }, { "scph100.bin", NULL }, { "psxonpsp660.bin", NULL }, { NULL, NULL } },
-		"Auto" },
 	{ "arq_psx_ram", "Console RAM", NULL,
 		"8 MB as on a development console, for homebrew and debug builds. Applies when a game next starts.", NULL, "system",
 		{ { "2 MB", NULL }, { "8 MB", NULL }, { NULL, NULL } }, "2 MB" },
-	{ "arq_psx_fast_boot", "Fast Boot", NULL, "Skips the BIOS intro.", NULL, "system", OFF_ON, "Off" },
 
-	{ "arq_psx_cd_read", "CD Read Speed", NULL,
-		"Faster data loading. Audio and raw-sector streams keep normal timing. Applies when a game next starts.", NULL, "cdrom",
-		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
-	{ "arq_psx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "cdrom",
-		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },
-#ifdef ARQ_PSX_ARCHIVES
-	{ "arq_psx_archives", "Archives", NULL,
-		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
-		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
-		"less. A CHD inside goes to RAM as it is.",
-		NULL, "cdrom", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
-#endif
-	{ "arq_psx_cd_preload", "Preload Disc into RAM", NULL,
-		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
-		"starts.",
-		NULL, "cdrom", OFF_ON, "Off" },
-	{ "arq_psx_cd_audio", "CD Audio", NULL, "The disc's music and voices.", NULL, "cdrom", OFF_ON, "On" },
+	{ "arq_psx_frame_skip", "Frame Skip", NULL,
+		"Leaves out drawing frames to keep up: Auto when the sound is about to run short, or this many "
+		"after each frame drawn. Fast and Balanced only, not in netplay.",
+		NULL, "system_performance", { { "Off", NULL }, { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { NULL, NULL } }, "Off" },
+	{ "arq_psx_draw_threads", "Software Renderer Threads", NULL,
+		"2 draws on another core, faster in games that draw a lot; Auto does so only while the drawing holds "
+		"the game up. Fast and Balanced, at 1x, only. Applies when a game next starts.",
+		NULL, "system_performance", { { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_psx_gl_thread", "OpenGL Renderer Thread", NULL,
+		"OpenGL. On: the renderer draws on a thread and GL context of its own beside the emulation, sharing the "
+		"frontend's where its EGL allows (Draw on the GPU Only needs it). Off: it draws in the frontend's own context, on "
+		"the emulation's thread, for a frontend whose shared contexts misbehave.",
+		NULL, "system_performance", OFF_ON, "On" },
+	{ "arq_psx_late_picture", "Picture a Frame Late", NULL,
+		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
+		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
+		"drawing at each frame's end. Interlaced pictures and run-ahead show without the delay.",
+		NULL, "system_performance", { { "Off", NULL }, { "Upscaled", NULL }, { "Always", NULL }, { NULL, NULL } }, "Upscaled" },
 
 	{ "arq_psx_renderer", "Renderer", NULL,
 		"Software matches the console. OpenGL and Vulkan draw on the GPU, with higher resolutions and the "
 		"enhancements. Applies when a game next starts.",
 		NULL, "video", { { "Software", NULL }, { "OpenGL", NULL }, { "Vulkan", NULL }, { NULL, NULL } }, "Software" },
-	{ "arq_psx_draw_threads", "Software Renderer Threads", NULL,
-		"2 draws on another core, faster in games that draw a lot; Auto does so only while the drawing holds "
-		"the game up. Fast and Balanced, at 1x, only. Applies when a game next starts.",
-		NULL, "video", { { "Auto", NULL }, { "1", NULL }, { "2", NULL }, { NULL, NULL } }, "Auto" },
-	{ "arq_psx_colors", "Software Picture Depth", NULL,
-		"24-bit shows movies in full color; 16-bit is less for the frontend to copy. Applies when a game next "
-		"starts.",
-		NULL, "video", { { "16-bit", NULL }, { "24-bit", NULL }, { NULL, NULL } }, "16-bit" },
-	{ "arq_psx_progressive", "Progressive 480i", NULL,
-		"Interlaced games shown as a full-height picture. Exact mode preserves the console's field rendering. "
-		"Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
-	{ "arq_psx_ntsc", "Force 60 Hz (NTSC)", NULL,
-		"PAL games at NTSC timing. Most run faster, as on an NTSC console. Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
-	{ "arq_psx_chroma", "Movie Chroma Smoothing", NULL,
-		"Smooths the color blocks in 24-bit movies. Software needs Software Picture Depth at 24-bit.", NULL, "video", OFF_ON, "Off" },
-
 	{ "arq_psx_resolution", "Internal Resolution", NULL,
 		"Above 8x needs a large GPU. The software renderer goes up to 4x, drawing on all of the device's cores but "
 		"one, and applies it when a game next starts.",
@@ -304,66 +287,67 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"run-ahead, slowly if every frame. Auto: On until reading VRAM back costs over 1 ms a frame, then Off for the game. "
 		"Off: the CPU draws each frame too, keeping VRAM as the console's for games that read it.",
 		NULL, "video", { { "Auto", NULL }, { "On", NULL }, { "Off", NULL }, { NULL, NULL } }, "Auto" },
-	{ "arq_psx_gl_thread", "OpenGL Renderer Thread", NULL,
-		"OpenGL. On: the renderer draws on a thread and GL context of its own beside the emulation, sharing the "
-		"frontend's where its EGL allows (Draw on the GPU Only needs it). Off: it draws in the frontend's own context, on "
-		"the emulation's thread, for a frontend whose shared contexts misbehave.",
-		NULL, "video", OFF_ON, "On" },
-	{ "arq_psx_late_picture", "Picture a Frame Late", NULL,
-		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
-		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
-		"drawing at each frame's end. Interlaced pictures and run-ahead show without the delay.",
-		NULL, "video", { { "Off", NULL }, { "Upscaled", NULL }, { "Always", NULL }, { NULL, NULL } }, "Upscaled" },
-	{ "arq_psx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "enhancements",
+	{ "arq_psx_aspect", "Aspect Ratio", NULL, "Square Pixels shows each pixel 1:1.", NULL, "video",
+		{ { "4:3", NULL }, { "16:9", NULL }, { "Native pixels", "Square Pixels (1:1)" }, { NULL, NULL } }, "4:3" },
+	{ "arq_psx_widescreen", "Widescreen Hack", NULL, "3D scenes drawn wider. 2D parts stretch.", NULL, "video",
+		{ { "Off", NULL }, { "16:9", NULL }, { "16:10", NULL }, { "18:9", NULL }, { "19:9", NULL }, { "20:9", NULL }, { "21:9", NULL },
+		  { "32:9", NULL }, { NULL, NULL } },
+		"Off" },
+	{ "arq_psx_movie_4_3", "Keep Movies 4:3", NULL, "24-bit movies shown at 4:3 with the widescreen hack on.", NULL, "video", OFF_ON, "On" },
+	{ "arq_psx_rotation", "Screen Rotation", NULL, "For vertical games.", NULL, "video",
+		{ { "Off", NULL }, { "90 clockwise", "90° Clockwise" }, { "180", "180°" }, { "90 counterclockwise", "90° Counterclockwise" }, { NULL, NULL } },
+		"Off" },
+	{ "arq_psx_crop", "Crop", NULL, "Overscan cuts the edges TVs hid; To Picture cuts to the area the game shows.", NULL, "video",
+		{ { "Off", NULL }, { "Overscan", NULL }, { "Borders", "To Picture" }, { NULL, NULL } }, "Overscan" },
+	{ "arq_psx_crop_top", "Crop Top (lines)", NULL, NULL, NULL, "video", CROPS, "0" },
+	{ "arq_psx_crop_bottom", "Crop Bottom (lines)", NULL, NULL, NULL, "video", CROPS, "0" },
+	{ "arq_psx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "video", CROPS, "0" },
+	{ "arq_psx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "video", CROPS, "0" },
+	{ "arq_psx_colors", "Software Picture Depth", NULL,
+		"24-bit shows movies in full color; 16-bit is less for the frontend to copy. Applies when a game next "
+		"starts.",
+		NULL, "video", { { "16-bit", NULL }, { "24-bit", NULL }, { NULL, NULL } }, "16-bit" },
+	{ "arq_psx_chroma", "Movie Chroma Smoothing", NULL,
+		"Smooths the color blocks in 24-bit movies. Software needs Software Picture Depth at 24-bit.", NULL, "video", OFF_ON, "Off" },
+	{ "arq_psx_progressive", "Progressive 480i", NULL,
+		"Interlaced games shown as a full-height picture. Exact mode preserves the console's field rendering. "
+		"Applies when a game next starts.", NULL, "video", OFF_ON, "Off" },
+
+	{ "arq_psx_filter", "Texture Filtering", NULL, "JINC2 is smoother; xBR keeps edges sharp.", NULL, "video_enhancements",
 		{ { "Nearest", NULL }, { "Bilinear", NULL }, { "JINC2", NULL }, { "xBR", NULL }, { NULL, NULL } }, "Nearest" },
-	{ "arq_psx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "enhancements",
+	{ "arq_psx_dither", "Dithering", NULL, "Scaled is finer at high resolutions.", NULL, "video_enhancements",
 		{ { "Native", NULL }, { "Scaled", NULL }, { "Off", NULL }, { NULL, NULL } }, "Scaled" },
-	{ "arq_psx_true_color", "True Color", NULL, "Smooth shading in full color, without dithering.", NULL, "enhancements", OFF_ON, "Off" },
-	{ "arq_psx_msaa", "Multisample Anti-Aliasing", NULL, "Smooths polygon edges.", NULL, "enhancements",
+	{ "arq_psx_true_color", "True Color", NULL, "Smooth shading in full color, without dithering.", NULL, "video_enhancements", OFF_ON, "Off" },
+	{ "arq_psx_msaa", "Multisample Anti-Aliasing", NULL, "Smooths polygon edges.", NULL, "video_enhancements",
 		{ { "Off", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { NULL, NULL } }, "Off" },
 	{ "arq_psx_downsample", "Supersampling", NULL,
-		"Draws at the internal resolution and shows it scaled down to the console's, for smooth edges.", NULL, "enhancements", OFF_ON, "Off" },
+		"Draws at the internal resolution and shows it scaled down to the console's, for smooth edges.", NULL, "video_enhancements", OFF_ON, "Off" },
 
 	{ "arq_psx_pgxp", "PGXP", NULL,
 		"Precise 3D: polygons without wobble. Memory + CPU follows more of the game's own math; it is slower "
 		"and steadier.",
-		NULL, "pgxp", { { "Off", NULL }, { "Memory", NULL }, { "Memory + CPU", NULL }, { NULL, NULL } }, "Off" },
-	{ "arq_psx_pgxp_perspective", "Perspective-Correct Textures", NULL, "Textures without warping.", NULL, "pgxp", OFF_ON, "On" },
-	{ "arq_psx_pgxp_cache", "Vertex Cache", NULL, "Finds more vertices; may misplace some.", NULL, "pgxp", OFF_ON, "Off" },
+		NULL, "video_pgxp", { { "Off", NULL }, { "Memory", NULL }, { "Memory + CPU", NULL }, { NULL, NULL } }, "Off" },
+	{ "arq_psx_pgxp_perspective", "Perspective-Correct Textures", NULL, "Textures without warping.", NULL, "video_pgxp", OFF_ON, "On" },
+	{ "arq_psx_pgxp_cache", "Vertex Cache", NULL, "Finds more vertices; may misplace some.", NULL, "video_pgxp", OFF_ON, "Off" },
 	{ "arq_psx_pgxp_depth", "Depth Buffer", NULL,
-		"Fewer polygons drawn in the wrong order. Helps some games; others lose parts of the picture.", NULL, "pgxp", OFF_ON, "Off" },
-	{ "arq_psx_pgxp_culling", "Culling", NULL, "Fewer missing small triangles.", NULL, "pgxp", OFF_ON, "Off" },
+		"Fewer polygons drawn in the wrong order. Helps some games; others lose parts of the picture.", NULL, "video_pgxp", OFF_ON, "Off" },
+	{ "arq_psx_pgxp_culling", "Culling", NULL, "Fewer missing small triangles.", NULL, "video_pgxp", OFF_ON, "Off" },
 
-	{ "arq_psx_texture_replace", "Texture Replacement", NULL, "PNGs from system/arq_psx/textures/<game>.", NULL, "textures", OFF_ON, "Off" },
+	{ "arq_psx_texture_replace", "Texture Replacement", NULL, "PNGs from system/arq_psx/textures/<game>.", NULL, "video_textures", OFF_ON, "Off" },
 	{ "arq_psx_texture_preload", "Preload Replacements", NULL,
-		"Loads them all when the game starts: no pause when one is first used, more memory.", NULL, "textures", OFF_ON, "Off" },
-	{ "arq_psx_texture_dump", "Dump Textures", NULL, "Into system/arq_psx/texture-dump/<game>, for making replacements.", NULL, "textures",
+		"Loads them all when the game starts: no pause when one is first used, more memory.", NULL, "video_textures", OFF_ON, "Off" },
+	{ "arq_psx_texture_dump", "Dump Textures", NULL, "Into system/arq_psx/texture-dump/<game>, for making replacements.", NULL, "video_textures",
 		OFF_ON, "Off" },
 
-	{ "arq_psx_widescreen", "Widescreen Hack", NULL, "3D scenes drawn wider. 2D parts stretch.", NULL, "display",
-		{ { "Off", NULL }, { "16:9", NULL }, { "16:10", NULL }, { "18:9", NULL }, { "19:9", NULL }, { "20:9", NULL }, { "21:9", NULL },
-		  { "32:9", NULL }, { NULL, NULL } },
-		"Off" },
-	{ "arq_psx_movie_4_3", "Keep Movies 4:3", NULL, "24-bit movies shown at 4:3 with the widescreen hack on.", NULL, "display", OFF_ON, "On" },
-	{ "arq_psx_aspect", "Aspect Ratio", NULL, "Square Pixels shows each pixel 1:1.", NULL, "display",
-		{ { "4:3", NULL }, { "16:9", NULL }, { "Native pixels", "Square Pixels (1:1)" }, { NULL, NULL } }, "4:3" },
-	{ "arq_psx_rotation", "Screen Rotation", NULL, "For vertical games.", NULL, "display",
-		{ { "Off", NULL }, { "90 clockwise", "90° Clockwise" }, { "180", "180°" }, { "90 counterclockwise", "90° Counterclockwise" }, { NULL, NULL } },
-		"Off" },
-	{ "arq_psx_crop", "Crop", NULL, "Overscan cuts the edges TVs hid; To Picture cuts to the area the game shows.", NULL, "display",
-		{ { "Off", NULL }, { "Overscan", NULL }, { "Borders", "To Picture" }, { NULL, NULL } }, "Overscan" },
-	{ "arq_psx_crop_top", "Crop Top (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
-	{ "arq_psx_crop_bottom", "Crop Bottom (lines)", NULL, NULL, NULL, "display", CROPS, "0" },
-	{ "arq_psx_crop_left", "Crop Left (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
-	{ "arq_psx_crop_right", "Crop Right (pixels)", NULL, NULL, NULL, "display", CROPS, "0" },
+	{ "arq_psx_cd_audio", "CD Audio", NULL, "The disc's music and voices.", NULL, "audio", OFF_ON, "On" },
 
+	{ "arq_psx_multitap", "Multitap", NULL,
+		"Players 1-4 on port 1, the next ones on port 2. Applies when a game next starts.", NULL, "input",
+		{ { "Off", NULL }, { "Port 1", NULL }, { "Port 2", NULL }, { "Both", NULL }, { NULL, NULL } }, "Off" },
 	{ "arq_psx_analog_start", "DualShock Starts in Analog", NULL, "Off starts in Digital mode for compatibility with older games. Applies when a game next starts.", NULL, "input", OFF_ON, "Off" },
 	{ "arq_psx_analog_combo", "Analog Button Combo (L3+R3)", NULL,
 		"Press L3 and R3 together to change the DualShock's mode. Choose an immediate press, a one-second hold, or disable the shortcut. Release before switching again.",
 		NULL, "input", { { "On", "Instant" }, { "Hold 1 second", NULL }, { "Off", NULL }, { NULL, NULL } }, "On" },
-	{ "arq_psx_multitap", "Multitap", NULL,
-		"Players 1-4 on port 1, the next ones on port 2. Applies when a game next starts.", NULL, "input",
-		{ { "Off", NULL }, { "Port 1", NULL }, { "Port 2", NULL }, { "Both", NULL }, { NULL, NULL } }, "Off" },
 	{ "arq_psx_rumble_bias", "Rumble Bias", NULL, "The large motor's weakest strength.", NULL, "input",
 		{ { "0%", NULL }, { "10%", NULL }, { "20%", NULL }, { "30%", NULL }, { "40%", NULL }, { "50%", NULL }, { NULL, NULL } }, "0%" },
 	{ "arq_psx_deadzone", "Analog Deadzone", NULL, "The DualShock and Dual Analog sticks, the NeGcon twist and the Jogcon wheel.", NULL, "input",
@@ -387,33 +371,52 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Forgets what Stick Calibration learned, for another controller, and goes back to Off.", NULL, "input",
 		{ { "Off", NULL }, { "Reset", NULL }, { NULL, NULL } }, "Off" },
 
-	{ "arq_psx_crosshair", "Light Gun Crosshair", NULL, NULL, NULL, "guns", OFF_ON, "On" },
-	{ "arq_psx_guncon_scale", "Light Gun X Calibration", NULL, "Stretches the aim across, for a gun that hits off to the side.", NULL, "guns",
+	{ "arq_psx_crosshair", "Light Gun Crosshair", "Crosshair", NULL, NULL, "input_guns", OFF_ON, "On" },
+	{ "arq_psx_guncon_scale", "Light Gun X Calibration", "X Calibration", "Stretches the aim across, for a gun that hits off to the side.", NULL, "input_guns",
 		PERCENTS, "100%" },
-	{ "arq_psx_guncon_scale_y", "Light Gun Y Calibration", NULL, "Stretches the aim up and down.", NULL, "guns", PERCENTS, "100%" },
+	{ "arq_psx_guncon_scale_y", "Light Gun Y Calibration", "Y Calibration", "Stretches the aim up and down.", NULL, "input_guns", PERCENTS, "100%" },
 
+	{ "arq_psx_cd_read", "CD Read Speed", NULL,
+		"Faster data loading. Audio and raw-sector streams keep normal timing. Applies when a game next starts.", NULL, "media",
+		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
+	{ "arq_psx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "media",
+		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },
+#ifdef ARQ_PSX_ARCHIVES
+	{ "arq_psx_archives", "Archives", NULL,
+		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
+		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
+		"less. A CHD inside goes to RAM as it is.",
+		NULL, "media", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
+#endif
+	{ "arq_psx_cd_preload", "Preload Disc into RAM", NULL,
+		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
+		"starts.",
+		NULL, "media", OFF_ON, "Off" },
 	{ "arq_psx_card1", "Memory Card 1", NULL,
 		"Per Game is the frontend's save file for the game. Shared is one card for every game. Applies when a "
 		"game next starts.",
-		NULL, "cards", CARDS("Libretro save"), "Libretro save" },
+		NULL, "media", CARDS("Libretro save"), "Libretro save" },
 	{ "arq_psx_card2", "Memory Card 2", NULL,
 		"Per Game is a card file for the game in the save folder. Shared is one card for every game. Applies "
 		"when a game next starts.",
-		NULL, "cards", CARDS("Per game"), "Off" },
+		NULL, "media", CARDS("Per game"), "Off" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
+// The sections and their order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator. A
+// section's groups (section_name) follow it: the standalone frontend shows them on the section's page,
+// under their names, and RetroArch as entries of their own.
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "Accuracy, the CPU, the region and BIOS." },
-	{ "cdrom", "CD-ROM", "Disc speeds, preloading and CD audio." },
-	{ "video", "Video", "The renderer and the picture it makes." },
-	{ "enhancements", "Enhancements", "Filtering, dithering and anti-aliasing (OpenGL and Vulkan)." },
-	{ "pgxp", "PGXP", "Precise 3D (OpenGL and Vulkan)." },
-	{ "textures", "Textures", "Replacement and dumping (OpenGL and Vulkan)." },
-	{ "display", "Display", "The picture's shape, widescreen, rotation and cropping." },
-	{ "input", "Input", "The DualShock, multitap, rumble and sticks." },
-	{ "guns", "Light Guns", "The GunCon and Justifier. Shown when one is plugged in." },
-	{ "cards", "Memory Cards", "Which card files the game sees." },
+	{ "system", "System", "Accuracy, the region and BIOS, the CPU and the console's memory." },
+	{ "system_performance", "System: Performance", "Frame skipping, the renderers' threads, and the picture a frame late." },
+	{ "video", "Video", "The renderer, the resolution, and the picture's shape, edges and colors." },
+	{ "video_enhancements", "Video: Enhancements", "Filtering, dithering and anti-aliasing (OpenGL and Vulkan)." },
+	{ "video_pgxp", "Video: PGXP", "Precise 3D (OpenGL and Vulkan)." },
+	{ "video_textures", "Video: Textures", "Replacement and dumping (OpenGL and Vulkan)." },
+	{ "audio", "Audio", "The disc's own music and voices." },
+	{ "input", "Input", "The multitap, the DualShock, rumble and sticks." },
+	{ "input_guns", "Input: Light Guns and Mice", "The GunCon and Justifier. Shown when one is plugged in." },
+	{ "media", "Media and Saves", "Disc speeds, archives and preloading, and which memory card files the game sees." },
 	{ NULL, NULL, NULL },
 };
 
