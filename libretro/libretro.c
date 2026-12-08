@@ -118,8 +118,8 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	info->geometry.max_width = 768 * scale;
 	info->geometry.max_height = 576 * scale;
 	info->geometry.aspect_ratio = 4.0f / 3.0f;
-	// Mednafen's rates: 53693182 / (3412.5 * 262.5) NTSC, 53203425 / (3405 * 312.5) PAL
-	info->timing.fps = pal ? 53203425.0 / (3405.0 * 312.5) : 53693182.0 / (3412.5 * 262.5);
+	// A progressive field's rate, as most games run: 263 lines NTSC, 314 PAL
+	info->timing.fps = pal ? 53203425.0 / (3405.0 * 314) : 53693182.0 / (3412.5 * 263);
 	info->timing.sample_rate = 44100;
 }
 
