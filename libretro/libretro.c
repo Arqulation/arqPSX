@@ -18,6 +18,8 @@
 #include "glr.h"
 #include "texrep.h"
 #include "archive.h"
+#include "files.h"
+#include "inplace.h"
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -475,6 +477,7 @@ void retro_set_environment(retro_environment_t cb) {
 	log_cb = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging) ? logging.log : logf_;
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	if (arqVfsSetup(cb)) arqSetFopen(arqVfsOpen);
 #ifdef ARQ_PSX_ARCHIVES
 	// RetroArch 1.22.2 extracts archives despite block_extract unless asked for their path
 	static const struct retro_system_content_info_override archives[] = { { "zip|7z", true, false }, { NULL, false, false } };
@@ -1238,7 +1241,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
 	if (archiveIs(game->path) && !openArchive(game->path)) return false;
 	if (hasExtension(game->path, ".exe")) {
-		FILE* f = fopen(game->path, "rb");
+		FILE* f = arqFopen(game->path, "rb");
 		if (!f) return false;
 		fseek(f, 0, SEEK_END);
 		psx->exeSize = ftell(f);
