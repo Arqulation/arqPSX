@@ -832,7 +832,10 @@ static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 	bool texMult = textured && !(cc & 1);
 	int texMode = g->texMode < 2 ? g->texMode : 2;
 	bool maskEval = g->maskEval;
+	// (cleared: a quad's are saved in states, so what isn't set (PGXP's positions without it, the
+	// padding) is 0, not what the stack held)
 	struct GpuVertex v[3];
+	memset(v, 0, sizeof v);
 	unsigned sv = 0;
 	uint32_t cb0 = cb[0], clut = 0;
 	g->drawTime -= quad && g->inCommand == CMD_QUAD ? 28 + 18 : 64 + 18;
