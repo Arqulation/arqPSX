@@ -1819,7 +1819,10 @@ size_t retro_serialize_size(void) {
 
 static void noteNetplay(void) {
 	enum retro_savestate_context context = RETRO_SAVESTATE_CONTEXT_NORMAL;
-	if (!netplaySeen && environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY) {
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context)) return;
+	// (run-ahead's, rewind's and netplay's states: frames run again from them, the same each time)
+	if (psx && context != RETRO_SAVESTATE_CONTEXT_NORMAL) psx->replayed = true;
+	if (!netplaySeen && context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY) {
 		netplaySeen = true;
 		frameSkip();
 	}
