@@ -168,3 +168,8 @@ set_target_properties(cd-speed-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_
 add_test(NAME cd-speed COMMAND cd-speed-test)
 
 add_test(NAME openbios-cd-speed COMMAND openbios-card-test cdread)
+
+add_executable(delay-slot-exception-test EXCLUDE_FROM_ALL tests/delay-slot-exception.c)
+target_link_libraries(delay-slot-exception-test PRIVATE arq_psx)
+set_target_properties(delay-slot-exception-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+add_test(NAME delay-slot-exception COMMAND delay-slot-exception-test)
