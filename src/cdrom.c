@@ -171,6 +171,11 @@ static int StatusAfterSeek;
 static bool Forward;
 static bool Backward;
 static bool Muted;
+static bool AdpcmMuted;  // 1F801803.3 bit 0: CD-XA ADPCM silenced, CD-DA not
+// The file and channel CD-XA plays, taken from the first audio sector when Setmode's filter bit doesn't
+// give them; let go at that stream's end of file, a new filter, or a seek, play or read.
+static uint8_t XACurFile, XACurChan;
+static bool XACurSet;
 static int32_t PlayTrackMatch;
 static int32_t PSRCounter;
 static bool HoldLogicalPos;
@@ -442,6 +447,8 @@ void CDC_SoftReset(void)
  Forward = false;
  Backward = false;
  Muted = false;
+ AdpcmMuted = false;
+ XACurSet = false;
 
  PlayTrackMatch = 0;
 
@@ -686,6 +693,12 @@ void CDC_GetCDAudio(int32_t samples[2])
   }
  }
 
+ if(AdpcmMuted && freq != 7 && freq != 14)
+ {
+  samples[0] = 0;
+  samples[1] = 0;
+ }
+
  //
  // Algorithmically, volume is applied after resampling for CD-XA ADPCM playback, per PS1 tests(though when "mute" is applied wasn't tested).
  //
@@ -755,11 +768,28 @@ static bool XA_Test(const uint8_t *sdata)
  if((Mode & MODE_SF) && (sh->file != FilterFile || sh->channel != FilterChan))
   return false;
 
+ if(!XACurSet)
+ {
+  // Channel 255 carries junk audio on some discs; it isn't taken up unless the filter asks for it.
+  if(sh->channel == 0xFF && (!(Mode & MODE_SF) || FilterChan != 0xFF))
+   return false;
+  XACurFile = sh->file;
+  XACurChan = sh->channel;
+  XACurSet = true;
+ }
+ else if(sh->file != XACurFile || sh->channel != XACurChan)
+  return false;
+
+ // (the end of the file lets go, and the next audio sector's file plays)
+ if(sh->submode & XA_SUBMODE_EOF)
+  XACurSet = false;
+
  return true;
 }
 
 static void ClearAudioBuffers(void)
 {
+ XACurSet = false;
  memset(&AudioBuffer, 0, sizeof(AudioBuffer));
  memset(xa_previous, 0, sizeof(xa_previous));
 
@@ -1602,6 +1632,7 @@ void CDC_Write(const int64_t timestamp, uint32_t A, uint8_t V)
 		break;
 
 	 case 0x0B:
+		AdpcmMuted = V & 1;
 		if(V & 0x20)
 		{
 		 memcpy(DecodeVolume, Pending_DecodeVolume, sizeof(DecodeVolume));
@@ -2189,6 +2220,7 @@ static int32_t Command_Setfilter(const int arg_count, const uint8_t *args)
 {
  FilterFile = args[0];
  FilterChan = args[1];
+ XACurSet = false;
 
  WriteResult(MakeStatus(false));
  WriteIRQ(CDCIRQ_ACKNOWLEDGE);
@@ -2807,6 +2839,22 @@ static __attribute__((cold)) void cdromLoaded(void)
 
  lastts = stateClamp(lastts, P->cycles - far, P->cycles);
  STATE_BOOLS(&DiscChanged, &SubQChecksumOK, &HeaderBufValid, &Forward, &Backward, &Muted, &HoldLogicalPos, &CommandLoc_Dirty, &irqLevel);
+}
+
+// What version 2 of the state added; a version 1 state leaves them as at power-on.
+void cdromState2(struct SaveState* s) {
+ if (s->version == 1) {
+  if (s->load && s->data) {
+   AdpcmMuted = false;
+   XACurSet = false;
+  }
+  return;
+ }
+ STATE(s, AdpcmMuted);
+ STATE(s, XACurFile);
+ STATE(s, XACurChan);
+ STATE(s, XACurSet);
+ if (s->load && s->data) STATE_BOOLS(&AdpcmMuted, &XACurSet);
 }
 
 void cdromState(struct SaveState* s) {

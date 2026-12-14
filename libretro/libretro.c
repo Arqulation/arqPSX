@@ -1865,8 +1865,9 @@ bool retro_serialize(void* data, size_t size) {
 bool retro_unserialize(const void* data, size_t size) {
 	noteNetplay();
 	if (!psx) return false;
-	// (an older state, without the hotkey's, loads with Start let go)
-	size_t at = psxStateSize(psx);
+	// (an older state, without the hotkey's, loads with Start let go; one of an older layout, by its own size)
+	size_t at = psxStateSizeAt(psx, data, size);
+	if (!at) return false;
 	struct HotkeyState h = { 0, 0, 0, 0, { 0, 0 } };
 	if (size == at + sizeof h) memcpy(&h, (const uint8_t*) data + at, sizeof h);
 	else if (size != at) return false;

@@ -225,8 +225,9 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 	return true;
 }
 
-// A save state: "APSX", the version, then each part's state.
-enum { STATE_VERSION = 1 };
+// A save state: "APSX", the version, then each part's state. Version 2 adds the CD's audio lock and
+// mute at the end; a version 1 state still loads, with those as at power-on.
+enum { STATE_VERSION = 2 };
 
 // Loading keeps the recompiled code that still holds: the instruction cache's lines the state changes
 // count as changed, and code from RAM it changes goes.
@@ -374,27 +375,40 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	spuState(s);
 	cdromState(s);
 	mdecState(p, s);
+	cdromState2(s);
 }
 
-size_t psxStateSize(struct Psx* p) {
-	struct SaveState s = { NULL, 0, false };
+static size_t stateSizeOf(struct Psx* p, uint32_t version) {
+	struct SaveState s = { NULL, 0, false, version == STATE_VERSION ? 0 : version };
 	psxState(p, &s);
 	return s.pos;
 }
 
+size_t psxStateSize(struct Psx* p) {
+	return stateSizeOf(p, STATE_VERSION);
+}
+
+// The size of the state at data, by the version it says (0: not a state this core loads).
+size_t psxStateSizeAt(struct Psx* p, const void* data, size_t size) {
+	uint32_t version;
+	if (size < 8 || memcmp(data, "APSX", 4)) return 0;
+	memcpy(&version, (const uint8_t*) data + 4, 4);
+	if (version < 1 || version > STATE_VERSION) return 0;
+	return stateSizeOf(p, version);
+}
+
 bool psxSaveState(struct Psx* p, void* data, size_t size) {
 	if (size < psxStateSize(p)) return false;
-	struct SaveState s = { data, 0, false };
+	struct SaveState s = { data, 0, false, 0 };
 	psxState(p, &s);
 	return true;
 }
 
 bool psxLoadState(struct Psx* p, const void* data, size_t size) {
 	uint32_t version;
-	if (size != psxStateSize(p) || memcmp(data, "APSX", 4)) return false;
+	if (size != psxStateSizeAt(p, data, size)) return false;
 	memcpy(&version, (const uint8_t*) data + 4, 4);
-	if (version != STATE_VERSION) return false;
-	struct SaveState s = { (uint8_t*) data, 0, true };
+	struct SaveState s = { (uint8_t*) data, 0, true, version == STATE_VERSION ? 0 : version };
 	psxState(p, &s);
 	return true;
 }
