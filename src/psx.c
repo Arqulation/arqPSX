@@ -132,6 +132,7 @@ void psxReset(struct Psx* p) {
 	memset(&p->dma, 0, sizeof p->dma);
 	p->dma.dpcr = 0x07654321;
 	memset(p->timer, 0, sizeof p->timer);
+	for (int i = 0; i < 3; i++) p->timer[i].mode = 0x400;  // (the IRQ line high: none asked)
 	p->timersAt = p->cycles;
 	p->timersDue = 0;
 	gpuReset(p);
@@ -330,6 +331,8 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, p->iMask);
 	STATE(s, p->dma);
 	STATE(s, p->timer);
+	// (version 1 kept bit 10, the timers' IRQ lines, low: they go back high, none asked)
+	if (s->load && s->data && s->version == 1) for (int i = 0; i < 3; i++) p->timer[i].mode |= 0x400;
 	STATE(s, p->timersAt);
 	p->timersDue = 0;
 	STATE(s, p->vblank);
