@@ -927,19 +927,30 @@ static void ClearAIP(void)
  AsyncIRQPending = 0;
 }
 
+// A command written whose first response hasn't come yet.
+static bool CommandAwaitsAck(void)
+{
+ return PendingCommandCounter > 0 && PendingCommandPhase < 2;
+}
+
+static void DeliverAIP(void)
+{
+ BeginResults();
+
+ for(unsigned i = 0; i < AsyncResultsPendingCount; i++)
+  WriteResult(AsyncResultsPending[i]);
+
+ WriteIRQ(AsyncIRQPending);
+
+ ClearAIP();
+}
+
+// A data or report response waits while a command awaits its first: games that poll with GetlocL/GetlocP
+// during a read take the response they get for the command's, and lock up on an INT1 in its place.
 static void CheckAIP(void)
 {
- if(AsyncIRQPending && CDCReadyReceiveCounter <= 0)
- {
-  BeginResults();
-
-  for(unsigned i = 0; i < AsyncResultsPendingCount; i++)
-   WriteResult(AsyncResultsPending[i]);
-
-  WriteIRQ(AsyncIRQPending);
-
-  ClearAIP();
- }
+ if(AsyncIRQPending && CDCReadyReceiveCounter <= 0 && !CommandAwaitsAck())
+  DeliverAIP();
 }
 
 static void SetAIP_Buf(unsigned irq, unsigned result_count, uint8_t *r)
@@ -1526,6 +1537,10 @@ void CDC_Write(const int64_t timestamp, uint32_t A, uint8_t V)
 		 
 		}
 
+		// A command written over one still awaiting its response lets go of the INT1 that one held
+		// back; a game sending command after command would otherwise never get it.
+		if(CommandAwaitsAck() && AsyncIRQPending && CDCReadyReceiveCounter <= 0 && !(IRQBuffer & 0xF))
+		 DeliverAIP();
          	PendingCommandCounter = 10500 + PSX_GetRandU32(0, 3000) + 1815;
 	 	PendingCommand = V;
 		if (P->logCd) fprintf(stderr, "cd cmd %02x args %d frame %u ts %lld\n", V, ArgsWP, P->frames, (long long) timestamp);
