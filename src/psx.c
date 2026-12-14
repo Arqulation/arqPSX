@@ -227,8 +227,9 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 }
 
 // A save state: "APSX", the version, then each part's state. Version 2 adds the CD's audio lock and
-// mute at the end; a version 1 state still loads, with those as at power-on.
-enum { STATE_VERSION = 2 };
+// mute at the end, version 3 whether the CD's queued response waits for a command's; older states
+// still load, with what they lack as at power-on.
+enum { STATE_VERSION = 3 };
 
 // Loading keeps the recompiled code that still holds: the instruction cache's lines the state changes
 // count as changed, and code from RAM it changes goes.

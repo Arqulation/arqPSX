@@ -164,6 +164,8 @@ static uint8_t FilterChan;
 static uint8_t PendingCommand;
 static int PendingCommandPhase;
 static int32_t PendingCommandCounter;
+// The queued data or report response is waiting for the reply to the command written before it came.
+static bool AsyncHeld;
 static int32_t SPUCounter;
 static uint8_t Mode;
 static int DriveStatus;
@@ -925,6 +927,7 @@ static void ClearAIP(void)
 {
  AsyncResultsPendingCount = 0;
  AsyncIRQPending = 0;
+ AsyncHeld = false;
 }
 
 // A command written whose first response hasn't come yet.
@@ -945,11 +948,17 @@ static void DeliverAIP(void)
  ClearAIP();
 }
 
-// A data or report response waits while a command awaits its first: games that poll with GetlocL/GetlocP
-// during a read take the response they get for the command's, and lock up on an INT1 in its place.
+// A data or report response that comes while a command awaits its first response waits for that
+// response, and only that one: a game polling with GetlocL/GetlocP during a read takes the next response
+// for its command's. Once that command has its response, or another command is written, the queued one
+// goes out as soon as the previous interrupt is acknowledged and the receive delay has run, even with a
+// later command waiting; a game sending command after command (GetStat over and over while it waits for
+// the first sector) would otherwise never get it.
 static void CheckAIP(void)
 {
- if(AsyncIRQPending && CDCReadyReceiveCounter <= 0 && !CommandAwaitsAck())
+ if(AsyncHeld && !CommandAwaitsAck())
+  AsyncHeld = false;
+ if(AsyncIRQPending && CDCReadyReceiveCounter <= 0 && !AsyncHeld)
   DeliverAIP();
 }
 
@@ -967,6 +976,7 @@ static void SetAIP_Buf(unsigned irq, unsigned result_count, uint8_t *r)
   AsyncResultsPending[i] = r[i];
 
  AsyncIRQPending = irq;
+ AsyncHeld = CommandAwaitsAck();
 
  CheckAIP();
 }
@@ -1537,10 +1547,8 @@ void CDC_Write(const int64_t timestamp, uint32_t A, uint8_t V)
 		 
 		}
 
-		// A command written over one still awaiting its response lets go of the INT1 that one held
-		// back; a game sending command after command would otherwise never get it.
-		if(CommandAwaitsAck() && AsyncIRQPending && CDCReadyReceiveCounter <= 0 && !(IRQBuffer & 0xF))
-		 DeliverAIP();
+		// A new command lets go of a response held for the one before (see CheckAIP).
+		AsyncHeld = false;
          	PendingCommandCounter = 10500 + PSX_GetRandU32(0, 3000) + 1815;
 	 	PendingCommand = V;
 		if (P->logCd) fprintf(stderr, "cd cmd %02x args %d frame %u ts %lld\n", V, ArgsWP, P->frames, (long long) timestamp);
@@ -2856,12 +2864,13 @@ static __attribute__((cold)) void cdromLoaded(void)
  STATE_BOOLS(&DiscChanged, &SubQChecksumOK, &HeaderBufValid, &Forward, &Backward, &Muted, &HoldLogicalPos, &CommandLoc_Dirty, &irqLevel);
 }
 
-// What version 2 of the state added; a version 1 state leaves them as at power-on.
+// What versions 2 and 3 of the state added; an older state leaves them as at power-on.
 void cdromState2(struct SaveState* s) {
  if (s->version == 1) {
   if (s->load && s->data) {
    AdpcmMuted = false;
    XACurSet = false;
+   AsyncHeld = false;
   }
   return;
  }
@@ -2869,7 +2878,11 @@ void cdromState2(struct SaveState* s) {
  STATE(s, XACurFile);
  STATE(s, XACurChan);
  STATE(s, XACurSet);
- if (s->load && s->data) STATE_BOOLS(&AdpcmMuted, &XACurSet);
+ if (s->version == 2) {
+  if (s->load && s->data) AsyncHeld = false;
+ } else
+  STATE(s, AsyncHeld);
+ if (s->load && s->data) STATE_BOOLS(&AdpcmMuted, &XACurSet, &AsyncHeld);
 }
 
 void cdromState(struct SaveState* s) {
