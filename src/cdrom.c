@@ -204,6 +204,17 @@ static const CDC_CTEntry Commands[0x20];
 static void fifoFlush(void) { DMABuffer.read_pos = DMABuffer.write_pos = DMABuffer.in_count = 0; }
 static uint8_t fifoReadByte(void) { uint8_t v = DMABuffer.data[DMABuffer.read_pos]; DMABuffer.read_pos = (DMABuffer.read_pos + 1) & 4095; DMABuffer.in_count--; return v; }
 static void fifoWriteByte(uint8_t v) { DMABuffer.data[DMABuffer.write_pos] = v; DMABuffer.write_pos = (DMABuffer.write_pos + 1) & 4095; DMABuffer.in_count++; }
+// The sector's part the mode asks for into the buffer the CPU reads; its size.
+static uint32_t sectorToBuffer(const uint8_t* buf) {
+	int32_t offs = (Mode & 0x20) ? 0 : 12;
+	int32_t size = (Mode & 0x20) ? 2340 : 2048;
+	if (Mode & 0x10) {
+		offs = 12;
+		size = 2328;
+	}
+	memcpy(SB, buf + 12 + offs, size);
+	return size;
+}
 static void fifoWrite(const uint8_t* p, uint32_t n) { for (uint32_t i = 0; i < n; i++) fifoWriteByte(p[i]); }
 static inline void clamp(int32_t* v, int32_t lo, int32_t hi) { if (*v < lo) *v = lo; if (*v > hi) *v = hi; }
 static inline int16_t de16lsb(const uint8_t* p) { return (int16_t) (p[0] | p[1] << 8); }
@@ -1111,6 +1122,12 @@ static void HandlePlayRead(void)
    {
     if((Mode & MODE_STRSND) && (buf[12 + 3] == 0x2) && ((buf[12 + 6] & 0x64) == 0x64))
     {
+     // An audio sector raises no IRQ, but it still passes through the drive's buffer: a read of
+     // the buffer the game starts without a sector due gets the latest one, as PCSX ReARMed's does,
+     // not the last data sector from before the stream (some games time their text to the voice by it).
+     if(!SB_In)
+      sectorToBuffer(buf);
+
      if(XA_Test(buf))
      {
       if(AudioBuffer.ReadPos < AudioBuffer.Size)
@@ -1126,19 +1143,7 @@ static void HandlePlayRead(void)
     else
     {
      // maybe if(!(Mode & 0x30)) too?
-
-
-     int32_t offs = (Mode & 0x20) ? 0 : 12;
-     int32_t size = (Mode & 0x20) ? 2340 : 2048;
-
-     if(Mode & 0x10)
-     {
-      offs = 12;
-      size = 2328;
-     }
-
-     memcpy(SB, buf + 12 + offs, size);
-     SB_In = size;
+     SB_In = sectorToBuffer(buf);
      SetAIP1(CDCIRQ_DATA_READY, MakeStatus(false));
      if (P->logCd) fprintf(stderr, "cd sector %d frame %u mode %02x at %lld\n", CurSector, P->frames, Mode, (long long) (P->cycles - P->frameStart));
     }
