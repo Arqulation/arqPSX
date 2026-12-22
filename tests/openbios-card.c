@@ -862,6 +862,68 @@ static void patchDiagnostics(struct Psx* p) {
  p->ttyOut=false; jitFlush(p);
 }
 
+// Exceptions the BIOS doesn't handle: F0000010h's event, then A0(40), which a program can point at a
+// routine of its own, going on from the registers that leaves in the thread.
+static void exceptions(struct Psx* p) {
+	static const struct { const char* name; uint32_t code; uint32_t instruction; } faults[] = {
+		{ "break", 9, 0x0000000d },                 // break
+		{ "coprocessor 3", 11, 0x4c000000 },        // cop3 0
+		{ "reserved instruction", 10, 0xfc000000 },
+		{ "unaligned load", 4, 0x8c020001 },        // lw v0,1(zero)
+		{ "unaligned store", 5, 0xac020001 },       // sw v0,1(zero)
+		{ "overflow", 12, 0x00842020 },             // add a0,a0,a0
+	};
+	const uint32_t routine = 0x80011000, fault = 0x80011100, a040 = 0x200 + 0x40 * 4, seen = dataAt + 0x800;
+	static const uint32_t code[] = {
+		0x3c08801d,  /* lui t0,0x801d */
+		0x8d090800,  /* lw t1,0x800(t0) */
+		0x8c0a0108,  /* lw t2,0x108(zero): the processes */
+		0x25290001,  /* addiu t1,1 */
+		0xad090800,  /* sw t1,0x800(t0): calls */
+		0x8d4a0000,  /* lw t2,0(t2): its thread */
+		0,
+		0x8d490088,  /* lw t1,0x88(t2): EPC */
+		0x8d4b0098,  /* lw t3,0x98(t2): Cause */
+		0xad090804,  /* sw t1,0x804(t0) */
+		0xad0b0808,  /* sw t3,0x808(t0) */
+		0x25290004,  /* addiu t1,4 */
+		0xad490088,  /* sw t1,0x88(t2): on after the instruction */
+		0x03e00008,  /* jr ra */
+		0,
+	};
+	uint32_t e = event(p, 0xf0000010, 0x1000), stops = word(p, a040);
+	memcpy(p->ram + (routine & 0x1fffff), code, sizeof code);
+	for (unsigned i = 0; i < sizeof faults / sizeof *faults; i++) {
+		uint32_t const body[] = { faults[i].instruction, 0x24021234, 0x03e00008, 0 };  // li v0,0x1234; jr ra
+		memcpy(p->ram + (fault & 0x1fffff), body, sizeof body);
+		memcpy(p->ram + a040, &routine, 4);
+		memset(p->ram + seen, 0, 12);
+		jitFlush(p);
+		call(p, 0xa0, 0x44, 0, 0, 0, 0);  // FlushCache: the instruction cache holds the last one's code
+		CHECK(call(p, fault, 0, 0x7fffffff, 0, 0, 0) == 0x1234, "program goes on after its own exception routine returns");
+		CHECK(word(p, seen) == 1, "A0(40)'s routine is called once for each exception");
+		CHECK(word(p, seen + 4) == fault, "exception routine finds the instruction's address in the thread");
+		CHECK((word(p, seen + 8) & 0x3c) >> 2 == faults[i].code, faults[i].name);
+		CHECK(testEvent(p, e) == 1 && !testEvent(p, e), "unhandled exception delivers its event once");
+	}
+	CHECK(call(p, 0xb0, 0xb, e, 0, 0, 0) == 0 && word(p, seen) == 1, "system calls don't reach A0(40)");
+	idle(p, 4);
+
+	// The BIOS's own says which exception it was, and stops
+	memcpy(p->ram + a040, &stops, 4);
+	uint32_t zero = 0;
+	memcpy(p->ram + mailbox + 4, &zero, 4);
+	p->ttyOut = true; p->ttyLength = 0;
+	memset(p->tty, 0, sizeof p->tty);
+	jitFlush(p);
+	p->cpu.pc = fault; p->cpu.next = fault + 4;
+	p->cpu.r[4] = 0x7fffffff; p->cpu.r[31] = entry;
+	for (int i = 0; i < 30; i++) psxRunFrame(p);
+	CHECK(word(p, mailbox + 4) == 0 && p->cpu.pc < 0xdf80, "an exception with no routine of the program's stops in the kernel");
+	CHECK(strstr(p->tty, "system error 30 30"), "the BIOS's own routine says which exception stopped the program");
+	p->ttyOut = false;
+}
+
 // A program file loaded by the host (a homebrew .exe): the stack its header names, or a disc program's.
 static void exeStack(struct Psx* p) {
 	CHECK(p->cpu.r[29] == 0x801ff000 && p->cpu.r[30] == 0x801ff000, "program file starts on the stack it names");
@@ -872,7 +934,7 @@ static void exeStack(struct Psx* p) {
 
 int main(int argc, char** argv) {
 	static const struct { const char* name; void (*run)(struct Psx*); } cases[] = {
-		{ "card-patch-boundary", cardPatchBoundary }, { "patch-diagnostics", patchDiagnostics }, { "exe-stack", exeStack }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
+		{ "card-patch-boundary", cardPatchBoundary }, { "patch-diagnostics", patchDiagnostics }, { "exceptions", exceptions }, { "exe-stack", exeStack }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
 		{ "checksum", checksum }, { "rename", renameAcrossCards }, { "load", loading },
 		{ "browser-icons", browserIcons }, { "browser", browserTest }, { "audio", browserAudio }, { "devices", devices }, { "recovery", recovery }, { "remapping", remapping }, { "load-removal", loadingRemoval }, { "change", cardChange }, { "metadata", metadataRecovery }, { "metadata-ambiguous", ambiguousMetadata }, { "callback", callbackReentry }, { "repair", repair }, { "api", api }, { "kernel", kernel }, { "load-change", loadChanged },
 		{ "allocation", allocation }, { "chain", damagedChain }, { "cdread", cdReads },
