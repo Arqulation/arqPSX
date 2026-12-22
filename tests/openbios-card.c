@@ -52,7 +52,7 @@ static int call(struct Psx* p, unsigned table, unsigned function, uint32_t a, ui
 	exit(1);
 }
 
-static struct Psx* create(void) {
+static struct Psx* createStack(uint32_t stack) {
 	struct Psx* p = psxCreate();
 	CHECK(p, "create emulator");
 	psxOpenBios(p);
@@ -60,7 +60,7 @@ static struct Psx* create(void) {
 	sioFormatCard(&p->sio.card[1]);
 	psxReset(p);
 	uint8_t exe[0x818] = "PS-X EXE";
-	uint32_t address = entry, length = 24, stack = 0x801ff000;
+	uint32_t address = entry, length = 24;
 	memcpy(exe + 0x10, &address, 4); memcpy(exe + 0x18, &address, 4);
 	memcpy(exe + 0x1c, &length, 4); memcpy(exe + 0x30, &stack, 4);
 	uint32_t code[] = {
@@ -81,6 +81,17 @@ static struct Psx* create(void) {
 	/* Wait until the trampoline is outside an interrupt handler. */
 	for (int i = 0; i < 100000 && p->cpu.pc != entry + 16 && p->cpu.pc != entry + 20; i++) cpuRun(p, p->cycles + 128);
 	return p;
+}
+
+static struct Psx* create(void) {
+	return createStack(0x801ff000);
+}
+
+static void destroy(struct Psx* p) {
+	gpuFree(p);
+	spuFree(p);
+	jitFree(p);
+	psxDestroy(p);
 }
 
 static uint32_t string(struct Psx* p, const char* s) {
@@ -851,9 +862,17 @@ static void patchDiagnostics(struct Psx* p) {
  p->ttyOut=false; jitFlush(p);
 }
 
+// A program file loaded by the host (a homebrew .exe): the stack its header names, or a disc program's.
+static void exeStack(struct Psx* p) {
+	CHECK(p->cpu.r[29] == 0x801ff000 && p->cpu.r[30] == 0x801ff000, "program file starts on the stack it names");
+	struct Psx* none = createStack(0);
+	CHECK(none->cpu.r[29] == 0x801fff00 && none->cpu.r[30] == 0x801fff00, "program file that names no stack gets the default one");
+	destroy(none);
+}
+
 int main(int argc, char** argv) {
 	static const struct { const char* name; void (*run)(struct Psx*); } cases[] = {
-		{ "card-patch-boundary", cardPatchBoundary }, { "patch-diagnostics", patchDiagnostics }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
+		{ "card-patch-boundary", cardPatchBoundary }, { "patch-diagnostics", patchDiagnostics }, { "exe-stack", exeStack }, { "format", formatting }, { "failure", failure }, { "transfer", transfers },
 		{ "checksum", checksum }, { "rename", renameAcrossCards }, { "load", loading },
 		{ "browser-icons", browserIcons }, { "browser", browserTest }, { "audio", browserAudio }, { "devices", devices }, { "recovery", recovery }, { "remapping", remapping }, { "load-removal", loadingRemoval }, { "change", cardChange }, { "metadata", metadataRecovery }, { "metadata-ambiguous", ambiguousMetadata }, { "callback", callbackReentry }, { "repair", repair }, { "api", api }, { "kernel", kernel }, { "load-change", loadChanged },
 		{ "allocation", allocation }, { "chain", damagedChain }, { "cdread", cdReads },
@@ -864,10 +883,7 @@ int main(int argc, char** argv) {
 		matched = true;
 		struct Psx* p = create();
 		cases[i].run(p);
-		gpuFree(p);
-		spuFree(p);
-		jitFree(p);
-		psxDestroy(p);
+		destroy(p);
 		printf("PASS: %s\n", cases[i].name);
 	}
 	if (!matched) { fprintf(stderr, "Unknown case\n"); return 2; }
