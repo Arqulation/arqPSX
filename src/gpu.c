@@ -2425,22 +2425,70 @@ static void hiresBlock(struct Gpu* g, uint32_t x, uint32_t y, uint16_t value) {
 	}
 }
 
+// One pixel of a VRAM write; false when it was the transfer's last.
+static inline bool vramPut(struct Gpu* g, uint16_t v, bool write) {
+	uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
+	if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & 511, v);
+	if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = v | g->maskSet;
+	g->rwCurX++;
+	if (g->rwCurX == g->rwX + g->rwW) {
+		g->rwCurX = g->rwX;
+		g->rwCurY++;
+		if (g->rwCurY == g->rwY + g->rwH) {
+			g->inCommand = CMD_NONE;
+			return false;
+		}
+	}
+	return true;
+}
+
 static void vramWrite(struct Gpu* g, uint32_t data, bool write) {
-	for (int i = 0; i < 2; i++) {
-		uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
-		if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & 511, (uint16_t) data);
-		if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = (uint16_t) data | g->maskSet;
-		g->rwCurX++;
-		if (g->rwCurX == g->rwX + g->rwW) {
-			g->rwCurX = g->rwX;
-			g->rwCurY++;
-			if (g->rwCurY == g->rwY + g->rwH) {
-				g->inCommand = CMD_NONE;
-				break;
+	if (vramPut(g, (uint16_t) data, write)) vramPut(g, (uint16_t) (data >> 16), write);
+}
+
+// n words of a VRAM write, as vramWrite does each: a row's pixels at a time up to the transfer's last
+// row, whose end (with whatever follows it) goes the pixel-at-a-time way.
+static void vramWriteWords(struct Gpu* g, const uint32_t* w, uint32_t n, bool write) {
+#define HALF(k) ((uint16_t) (w[(k) >> 1] >> ((k) & 1) * 16))
+	uint32_t k = 0, total = 2 * n;
+	if (!(write && g->hires) && g->rwW && g->rwH) {
+		while (k < total) {
+			uint32_t rowLeft = g->rwX + g->rwW - g->rwCurX, count = total - k;
+			if (count >= rowLeft) {
+				if (g->rwCurY + 1 == g->rwY + g->rwH) break;
+				count = rowLeft;
+			}
+			if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY)) {
+				uint16_t* row = &g->vram[(g->rwCurY & 511) * 1024];
+				uint32_t x = g->rwCurX & 1023;
+				uint16_t const maskEval = g->maskEval, maskSet = g->maskSet;
+				if (!maskEval && x + count <= 1024) {
+					for (uint32_t i = 0; i < count; i++) row[x + i] = HALF(k + i) | maskSet;
+				} else {
+					for (uint32_t i = 0; i < count; i++) {
+						uint16_t* d = &row[(x + i) & 1023];
+						if (!(*d & maskEval)) *d = HALF(k + i) | maskSet;
+					}
+				}
+			}
+			k += count;
+			g->rwCurX += count;
+			if (g->rwCurX == g->rwX + g->rwW) {
+				g->rwCurX = g->rwX;
+				g->rwCurY++;
 			}
 		}
-		data >>= 16;
 	}
+	while (k < total) {
+		bool more = vramPut(g, HALF(k), write);
+		k++;
+		if (!more) {
+			k += k & 1;
+			break;
+		}
+	}
+	for (uint32_t i = k / 2; i < n; i++) vramWrite(g, w[i], write);
+#undef HALF
 }
 
 static void processFifo(struct Psx* p) {
@@ -3058,10 +3106,10 @@ static void outputPixels565(uint16_t* restrict dest, const uint16_t* restrict sr
 static void linePixels565(uint16_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24) {
 	for (int32_t x = 0; x < xs; x++) dest[x] = 0;
 	if (mode24) {
+		// (fbx is the byte the pixel starts at: its three bytes are red, green and blue)
+		const uint8_t* b = (const uint8_t*) src;
 		for (int32_t x = xs; x < xe; x++) {
-			uint32_t s = src[fbx >> 1] | (uint32_t) src[((fbx >> 1) + 1) & 0x7FF] << 16;
-			s >>= (fbx & 1) * 8;
-			dest[x] = (uint16_t) ((s & 0xF8) << 8 | (s >> 5 & 0x7E0) | (s >> 19 & 0x1F));
+			dest[x] = (uint16_t) ((b[fbx] & 0xF8) << 8 | (b[fbx + 1] & 0xFC) << 3 | b[fbx + 2] >> 3);
 			fbx = (fbx + 3) & 0x7FF;
 		}
 	} else if ((fbx >> 1) + (xe - xs) <= 1024) {
@@ -3079,10 +3127,9 @@ static void linePixels565(uint16_t* dest, const uint16_t* src, int32_t xs, int32
 static void linePixels(uint32_t* dest, const uint16_t* src, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24) {
 	for (int32_t x = 0; x < xs; x++) dest[x] = 0;
 	if (mode24) {
+		const uint8_t* b = (const uint8_t*) src;
 		for (int32_t x = xs; x < xe; x++) {
-			uint32_t s = src[fbx >> 1] | (uint32_t) src[((fbx >> 1) + 1) & 0x7FF] << 16;
-			s >>= (fbx & 1) * 8;
-			dest[x] = (s & 0xFF) << 16 | (s & 0xFF00) | (s >> 16 & 0xFF);
+			dest[x] = (uint32_t) b[fbx] << 16 | (uint32_t) b[fbx + 1] << 8 | b[fbx + 2];
 			fbx = (fbx + 3) & 0x7FF;
 		}
 	} else if ((fbx >> 1) + (xe - xs) <= 1024) {
@@ -3576,7 +3623,7 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 	case JOB_POLYLINE: commandLine(g, w, j->cc); break;
 	case JOB_POLYLINE_END: g->inCommand = CMD_NONE; break;
 	case JOB_VRAM_WRITE:
-		for (int i = 0; i < j->len; i++) vramWrite(g, w[i], id == 0 || g->hires);
+		vramWriteWords(g, w, j->len, id == 0 || g->hires);
 		break;
 	case JOB_LINE: {
 		// (upscaled with more drawing threads, each makes the lines of its rows)
