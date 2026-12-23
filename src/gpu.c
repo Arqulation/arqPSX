@@ -3022,14 +3022,11 @@ static uint32_t readData(struct Psx* p) {
 // right after it (which hardware would see the same) doesn't.
 void gpuPollSkip(struct Psx* p, int which) {
 	struct Gpu* g = &p->gpu;
-	// (a hash of the registers rules most reads out without comparing them all)
-	uint64_t words[17], hash = 0;
-	memcpy(words, p->cpu.r, sizeof words);
-	for (int i = 0; i < 17; i++) hash = (hash ^ words[i]) * 0x100000001B3ull;
+	// (the address, time and events rule most reads out before the registers are compared)
 	bool loop = false;
 	for (int i = 0; i < 4 && !loop; i++) {
 		const struct Poll* o = &p->poll[which][i];
-		loop = o->hash == hash && o->pc == p->cpu.pc && p->cycles - o->at < 1024 && o->events == p->eventCount &&
+		loop = o->pc == p->cpu.pc && p->cycles - o->at < 1024 && o->events == p->eventCount &&
 		       !memcmp(o->regs, p->cpu.r, sizeof o->regs);
 	}
 	if (loop && p->cycles - p->skipAt < 1024 && p->cpu.pc != p->skipPc) loop = false;
@@ -3045,7 +3042,7 @@ void gpuPollSkip(struct Psx* p, int which) {
 	n->pc = p->cpu.pc;
 	n->events = p->eventCount;
 	n->at = p->cycles;
-	n->hash = hash;
+	n->hash = 0;
 	memcpy(n->regs, p->cpu.r, sizeof n->regs);
 }
 
