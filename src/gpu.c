@@ -901,6 +901,37 @@ static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 
 // Sprites
 
+// The Fast mode's 8 texels of a sprite's row from u on, when they're side by side in VRAM (no flip, no
+// wrap and the texture window keeping them in order): read at once as texel() reads them one by one.
+ALWAYS bool spriteRow(struct Gpu* g, int texMode, uint8_t u, int uInc, uint8_t v, V16* out) {
+#if defined(__aarch64__)
+	if (!g->roughTime || uInc != 1 || u > 248 || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
+	uint32_t uExt = (u & g->window.xAnd) + g->window.xAdd;
+	uint32_t fx = (uExt >> (2 - texMode)) & 1023, fy = ((v & g->window.yAnd) + g->window.yAdd) & 511;
+	if (fx > 1016) return false;
+	const uint8_t* row = (const uint8_t*) &g->vram[fy * 1024 + fx];
+	if (texMode == 2) {
+		memcpy(out, row, 16);
+	} else if (texMode == 1) {
+		uint16_t t[8];
+		for (int k = 0; k < 8; k++) t[k] = g->clut[row[(uExt & 1) + k]];
+		memcpy(out, t, 16);
+	} else {
+		uint8x8_t bytes = vld1_u8(row);
+		uint8x8x2_t nibbles = vzip_u8(vand_u8(bytes, vdup_n_u8(15)), vshr_n_u8(bytes, 4));
+		static const uint8_t lanes[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+		uint8x8_t pick = vadd_u8(vld1_u8(lanes), vdup_n_u8((uint8_t) (uExt & 3)));
+		uint8x8_t index = vshl_n_u8(vqtbl1_u8(vcombine_u8(nibbles.val[0], nibbles.val[1]), pick), 1);
+		uint8x8x2_t pair = vzip_u8(index, vadd_u8(index, vdup_n_u8(1)));
+		*out = (V16) vqtbl2q_u8(vld1q_u8_x2((const uint8_t*) g->clut), vcombine_u8(pair.val[0], pair.val[1]));
+	}
+	return true;
+#else
+	(void) g; (void) texMode; (void) u; (void) uInc; (void) v; (void) out;
+	return false;
+#endif
+}
+
 ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t w, int32_t h, uint8_t u0, uint8_t v0, uint32_t color,
                        bool flipX, bool flipY, bool textured, int blend, bool texMult, int texMode, bool maskEval) {
 	int32_t r = color & 0xFF, gr = (color >> 8) & 0xFF, b = (color >> 16) & 0xFF;
@@ -944,10 +975,10 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 				for (; x + 8 <= xb; x += 8, dest += 8) {
 					V16 fore = (V16) {} + fill, active = ~(V16) {};
 					if (textured) {
-						for (int k = 0; k < 8; k++) {
-							fore[k] = texel(g, true, texMode, ur, v);
-							ur += uInc;
+						if (!spriteRow(g, texMode, ur, uInc, v, &fore)) {
+							for (int k = 0; k < 8; k++) fore[k] = texel(g, true, texMode, (uint8_t) (ur + k * uInc), v);
 						}
+						ur += 8 * uInc;
 						active = (V16) (fore != 0);
 						if (texMult) fore = modulate(fore, c0, c1, c2, (S16) {});
 					}
