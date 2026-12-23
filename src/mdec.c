@@ -344,6 +344,37 @@ static INLINE void YCbCr_to_RGBx8(const int8_t* y, const int8_t* cb, const int8_
  Mask9ClampS8x8(b, vy + (((454 * vcb) + 0x80) >> 8));
 }
 
+#if defined(__aarch64__)
+// YCbCr_to_RGBx8 with NEON: a row's 8 colours as bytes (before their ^ 0x80), the same arithmetic.
+static INLINE void YCbCr_to_RGB_NEON(const int8_t* y, const int8_t* cb, const int8_t* cr, int8x8_t* r, int8x8_t* g, int8x8_t* b)
+{
+ int16x8_t vy = vmovl_s8(vld1_s8(y));
+ int32_t cb32, cr32;
+ memcpy(&cb32, cb, 4);
+ memcpy(&cr32, cr, 4);
+ int8x8_t cb4 = vreinterpret_s8_s32(vdup_n_s32(cb32)), cr4 = vreinterpret_s8_s32(vdup_n_s32(cr32));
+ int16x8_t vcb = vmovl_s8(vzip1_s8(cb4, cb4)), vcr = vmovl_s8(vzip1_s8(cr4, cr4));
+ int32x4_t ylo = vmovl_s16(vget_low_s16(vy)), yhi = vmovl_high_s16(vy);
+ int32x4_t round = vdupq_n_s32(0x80);
+#define CLAMP9(v) vshrq_n_s32(vshlq_n_s32((v), 23), 23)
+#define TERM(lo, hi, expr_lo, expr_hi) int32x4_t lo = (expr_lo), hi = (expr_hi);
+ TERM(rl, rh, vmlal_n_s16(round, vget_low_s16(vcr), 359), vmlal_high_n_s16(round, vcr, 359))
+ TERM(bl, bh, vmlal_n_s16(round, vget_low_s16(vcb), 454), vmlal_high_n_s16(round, vcb, 454))
+ int32x4_t gbl = vandq_s32(vmull_n_s16(vget_low_s16(vcb), -88), vdupq_n_s32(~0x1F)), gbh = vandq_s32(vmull_high_n_s16(vcb, -88), vdupq_n_s32(~0x1F));
+ int32x4_t grl = vandq_s32(vmull_n_s16(vget_low_s16(vcr), -183), vdupq_n_s32(~0x07)), grh = vandq_s32(vmull_high_n_s16(vcr, -183), vdupq_n_s32(~0x07));
+ int32x4_t gl = vaddq_s32(vaddq_s32(gbl, grl), round), gh = vaddq_s32(vaddq_s32(gbh, grh), round);
+ rl = CLAMP9(vaddq_s32(ylo, vshrq_n_s32(rl, 8))); rh = CLAMP9(vaddq_s32(yhi, vshrq_n_s32(rh, 8)));
+ gl = CLAMP9(vaddq_s32(ylo, vshrq_n_s32(gl, 8))); gh = CLAMP9(vaddq_s32(yhi, vshrq_n_s32(gh, 8)));
+ bl = CLAMP9(vaddq_s32(ylo, vshrq_n_s32(bl, 8))); bh = CLAMP9(vaddq_s32(yhi, vshrq_n_s32(bh, 8)));
+ // (within -256 to 255 now: narrowed to 16 bits exactly, then clamped to -128 to 127)
+ *r = vqmovn_s16(vcombine_s16(vmovn_s32(rl), vmovn_s32(rh)));
+ *g = vqmovn_s16(vcombine_s16(vmovn_s32(gl), vmovn_s32(gh)));
+ *b = vqmovn_s16(vcombine_s16(vmovn_s32(bl), vmovn_s32(bh)));
+#undef TERM
+#undef CLAMP9
+}
+#endif
+
 static INLINE uint16_t RGB_to_RGB555(uint8_t r, uint8_t g, uint8_t b)
 {
  r = (r + 4) >> 3;
@@ -419,6 +450,14 @@ static void EncodeImage(const unsigned ybn)
     const int8_t* cb = &block_cb[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     const int8_t* cr = &block_cr[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     
+#if defined(__aarch64__)
+    int8x8_t r, g, b;
+    YCbCr_to_RGB_NEON(by, cb, cr, &r, &g, &b);
+    uint8x8_t flip = vdup_n_u8(0x80 ^ rgb_xor);
+    uint8x8x3_t rgb = { { veor_u8(vreinterpret_u8_s8(r), flip), veor_u8(vreinterpret_u8_s8(g), flip), veor_u8(vreinterpret_u8_s8(b), flip) } };
+    vst3_u8(pix_out, rgb);
+    pix_out += 24;
+#else
     I32x8 r, g, b;
 
     YCbCr_to_RGBx8(by, cb, cr, &r, &g, &b);
@@ -430,6 +469,7 @@ static void EncodeImage(const unsigned ybn)
      pix_out[2] = (b[x] ^ 0x80) ^ rgb_xor;
      pix_out += 3;
     }
+#endif
    }
    PixelBufferCount32 = 48;
   }
@@ -446,6 +486,18 @@ static void EncodeImage(const unsigned ybn)
     const int8_t* cb = &block_cb[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
     const int8_t* cr = &block_cr[(y >> 1) | ((ybn & 2) << 1)][(ybn & 1) << 2];
 
+#if defined(__aarch64__)
+    int8x8_t r, g, b;
+    YCbCr_to_RGB_NEON(by, cb, cr, &r, &g, &b);
+    uint8x8_t flip = vdup_n_u8(0x80);
+    uint16x8_t top = vdupq_n_u16(0x1F), four = vdupq_n_u16(4);
+    uint16x8_t r5 = vminq_u16(vshrq_n_u16(vaddw_u8(four, veor_u8(vreinterpret_u8_s8(r), flip)), 3), top);
+    uint16x8_t g5 = vminq_u16(vshrq_n_u16(vaddw_u8(four, veor_u8(vreinterpret_u8_s8(g), flip)), 3), top);
+    uint16x8_t b5 = vminq_u16(vshrq_n_u16(vaddw_u8(four, veor_u8(vreinterpret_u8_s8(b), flip)), 3), top);
+    uint16x8_t c = vorrq_u16(vorrq_u16(r5, vshlq_n_u16(g5, 5)), vshlq_n_u16(b5, 10));
+    vst1q_u16(pix_out, veorq_u16(c, vdupq_n_u16(pixel_xor)));
+    pix_out += 8;
+#else
     I32x8 r, g, b;
 
     YCbCr_to_RGBx8(by, cb, cr, &r, &g, &b);
@@ -460,6 +512,7 @@ static void EncodeImage(const unsigned ybn)
      *pix_out = pixel_xor ^ (uint16_t)c[x];
      pix_out++;
     }
+#endif
    }
    PixelBufferCount32 = 32;
   }
