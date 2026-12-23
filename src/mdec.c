@@ -63,6 +63,9 @@
 
 
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include "psx.h"
 
 #define INLINE inline
@@ -224,6 +227,73 @@ static INLINE void IDCT_1D_Multi8(int16_t *in_coeff, int8_t *out_coeff)
  }
 }
 
+#if defined(__aarch64__)
+// On 64-bit ARM a row's 8 sums at once: the matrix kept as columns (IDCTCols[u] lane x is
+// IDCTMatrix[x * 8 + u]), made again whenever IDCTMatrix differs from the copy it came from. The
+// same integer arithmetic as IDCT_1D_Multi16 and IDCT_1D_Multi8 (wrapping 32-bit sums, the 16-bit
+// truncation between the passes, the 9-bit clamp), so the same results.
+static int16x8_t IDCTCols[8];
+static int16_t IDCTColsFrom[64];
+static bool IDCTColsMade;
+
+#define IDCT_SUM(row, lo, hi) \
+ lo = vmull_laneq_s16(vget_low_s16(IDCTCols[0]), row, 0); hi = vmull_high_laneq_s16(IDCTCols[0], row, 0); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[1]), row, 1); hi = vmlal_high_laneq_s16(hi, IDCTCols[1], row, 1); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[2]), row, 2); hi = vmlal_high_laneq_s16(hi, IDCTCols[2], row, 2); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[3]), row, 3); hi = vmlal_high_laneq_s16(hi, IDCTCols[3], row, 3); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[4]), row, 4); hi = vmlal_high_laneq_s16(hi, IDCTCols[4], row, 4); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[5]), row, 5); hi = vmlal_high_laneq_s16(hi, IDCTCols[5], row, 5); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[6]), row, 6); hi = vmlal_high_laneq_s16(hi, IDCTCols[6], row, 6); \
+ lo = vmlal_laneq_s16(lo, vget_low_s16(IDCTCols[7]), row, 7); hi = vmlal_high_laneq_s16(hi, IDCTCols[7], row, 7); \
+ lo = vaddq_s32(lo, vdupq_n_s32(0x4000)); hi = vaddq_s32(hi, vdupq_n_s32(0x4000));
+
+static NO_INLINE void IDCT(int16_t *in_coeff, int8_t *out_coeff)
+{
+ int16_t tmpbuf[64];
+
+ if(!IDCTColsMade || memcmp(IDCTColsFrom, IDCTMatrix, sizeof IDCTColsFrom))
+ {
+  int16_t cols[64];
+  memcpy(IDCTColsFrom, IDCTMatrix, sizeof IDCTColsFrom);
+  for(unsigned u = 0; u < 8; u++)
+   for(unsigned x = 0; x < 8; x++)
+    cols[(u * 8) + x] = IDCTMatrix[(x * 8) + u];
+  for(unsigned u = 0; u < 8; u++)
+   IDCTCols[u] = vld1q_s16(&cols[u * 8]);
+  IDCTColsMade = true;
+ }
+
+ // (the first pass's rows go out as the second pass's columns)
+ for(unsigned col = 0; col < 8; col++)
+ {
+  int16x8_t row = vld1q_s16(&in_coeff[col * 8]);
+  int16_t r[8];
+  if(!vmaxvq_u16(vreinterpretq_u16_s16(row)))
+   memset(r, 0, sizeof r);
+  else
+  {
+   int32x4_t lo, hi;
+   IDCT_SUM(row, lo, hi)
+   vst1q_s16(r, vcombine_s16(vmovn_s32(vshrq_n_s32(lo, 15)), vmovn_s32(vshrq_n_s32(hi, 15))));
+  }
+  for(unsigned x = 0; x < 8; x++)
+   tmpbuf[(x * 8) + col] = r[x];
+ }
+
+ for(unsigned col = 0; col < 8; col++)
+ {
+  int16x8_t row = vld1q_s16(&tmpbuf[col * 8]);
+  int32x4_t lo, hi;
+  IDCT_SUM(row, lo, hi)
+  // (>> 15, the low 9 bits sign-extended, clamped to -128 to 127)
+  lo = vshrq_n_s32(vshlq_n_s32(vshrq_n_s32(lo, 15), 23), 23);
+  hi = vshrq_n_s32(vshlq_n_s32(vshrq_n_s32(hi, 15), 23), 23);
+  int16x8_t v = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
+  vst1_s8(&out_coeff[col * 8], vqmovn_s16(v));
+ }
+}
+#undef IDCT_SUM
+#else
 static NO_INLINE void IDCT(int16_t *in_coeff, int8_t *out_coeff)
 {
  int16_t tmpbuf[64];
@@ -231,6 +301,7 @@ static NO_INLINE void IDCT(int16_t *in_coeff, int8_t *out_coeff)
  IDCT_1D_Multi16(in_coeff, tmpbuf);
  IDCT_1D_Multi8(tmpbuf, out_coeff);
 }
+#endif
 //
 //
 ///////////////////////
@@ -848,8 +919,22 @@ void mdecDmaWriteOnly(struct Psx* p, uint32_t value) {
  fifoWrite(&InFIFO, value);
 }
 
-uint32_t mdecDmaReadOnly(struct Psx* p, uint32_t* offset) {
- return DMAReadWord(offset, false);
+// The words mdecCanWrite would let in one after another now (the MDEC not running between them).
+uint32_t mdecWriteRoom(struct Psx* p) {
+ if(!((Control & (1U << 30)) && InCommand && InCounter != 0xFFFF))
+  return 0;
+ uint32_t limit = (uint32_t)InCounter + 1 < 0x20 ? (uint32_t)InCounter + 1 : 0x20;
+ return InFIFO.count < limit ? limit - InFIFO.count : 0;
+}
+
+// The words mdecCanRead would let out one after another now, and n of them read without the MDEC running.
+uint32_t mdecReadRoom(struct Psx* p) {
+ return (Control & (1U << 29)) ? OutFIFO.count : 0;
+}
+
+void mdecDmaReadMany(struct Psx* p, uint32_t* words, uint32_t* offsets, uint32_t n) {
+ for(uint32_t i = 0; i < n; i++)
+  words[i] = DMAReadWord(&offsets[i], false);
 }
 
 void mdecKick(struct Psx* p) {
