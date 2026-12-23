@@ -59,13 +59,17 @@ add_library(arq_psx STATIC
 	src/texrep.c
 	src/spu.c
 	src/timers.c
+	src/arcade/archive.c
+	src/arcade/sets.c
 )
 target_include_directories(arq_psx PUBLIC src)
+# The arcade boards' sets (src/arcade): their zips and 7z read with miniz and the LZMA SDK's 7z decoder
+target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps)
 # PGXP (Beetle PSX's pgxp/) logs through libretro's log interface; texture replacement writes PNGs with
 # libchdr's miniz
 target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/libchdr/deps/miniz-3.1.1)
 find_package(Threads REQUIRED)
-target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro miniz m Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro arqulators-archive arqulators-common miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(arq_psx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)
@@ -198,3 +202,8 @@ if(NOT JIT_SOURCE STREQUAL src/jit/nojit.c)
 		add_test(NAME jit-diff COMMAND jit-diff-test 3000)
 	endif()
 endif()
+
+# The arcade sets' loader on sets the player has (tests/arcade-sets.c): nothing is run
+add_executable(arcade-sets-test EXCLUDE_FROM_ALL tests/arcade-sets.c)
+target_link_libraries(arcade-sets-test PRIVATE arq_psx)
+set_target_properties(arcade-sets-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
