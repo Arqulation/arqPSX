@@ -56,9 +56,13 @@ int word16(int x, int y) {
 	return wordOf(texelFetch(vram, ivec2((x & 1023) * SCALE + sub16.x, (y & 511) * SCALE + sub16.y), 0));
 }
 
-// A plane's value at VRAM pixel p, plus sub / SCALE of a pixel past it when scaled up
+// A plane's value at VRAM pixel p and, scaled up, at sub-pixel sub of it: the sub-pixels are centred on
+// the value the GPU works out for the pixel (from (sub - (SCALE - 1) / 2) / SCALE of a pixel before it
+// to as far past), so none of a primitive's edge pixels reaches past what the GPU draws there (a
+// tile's last column reading its neighbour's first texel shows as a seam)
 uint plane(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {
-	return base + dx * uint(p.x) + dy * uint(p.y) + uint(int(dx) / SCALE * sub.x + int(dy) / SCALE * sub.y);
+	ivec2 k = 2 * sub - (SCALE - 1);
+	return base + dx * uint(p.x) + dy * uint(p.y) + uint(int(dx) / (2 * SCALE) * k.x + int(dy) / (2 * SCALE) * k.y);
 }
 int at(uint base, uint dx, uint dy, ivec2 p, ivec2 sub) {
 	return int(plane(base, dx, dy, p, sub) >> 24);
@@ -212,6 +216,10 @@ void main() {
 	if ((KIND & 1) != 0) {
 		vec2 uvf = (KIND & 16) != 0 ? clamp(v_uv, v_bounds.xy, v_bounds.zw)
 		                               : vec2(atf(v_plane0.x, v_plane1.y, v_plane2.z, here, sub), atf(v_plane0.y, v_plane1.z, v_plane2.w, here, sub));
+		// Upscaled, a pixel's sub-pixels at a primitive's far edge reach past the texels the console reads
+		// at that pixel's centre: kept within the primitive's texture coordinates, as PGXP's are, so no
+		// texel from beyond its edge shows as a seam
+		if (SCALE > 1 && (KIND & 16) == 0) uvf = clamp(uvf, v_bounds.xy, v_bounds.zw + 0.999);
 		sub16 = ivec2(fract(uvf) * float(SCALE));
 		ivec2 uv = ivec2(floor(uvf));
 		// 16384: an unflipped rectangle starting at an odd U reads each texel that starts a cache block
