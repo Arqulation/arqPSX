@@ -1331,11 +1331,21 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
 	const char* renderer = optionValue(environ_cb, "arq_psx_renderer");
 	hw.context_type = RETRO_HW_CONTEXT_NONE;
-	if (renderer && !strcmp(renderer, "OpenGL") && !askContext()) {
-		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no OpenGL context for the core; the software renderer draws\n");
-	}
-	if (renderer && !strcmp(renderer, "Vulkan") && !askVulkan()) {
-		log_cb(RETRO_LOG_WARN, "arqPSX: the frontend has no Vulkan context for the core; the software renderer draws\n");
+	// A frontend gives the core only the API its video driver uses (the app's Vulkan driver, by default,
+	// has no GL context for a core): the other GPU renderer then, before the software one, and either way
+	// said on screen, since the picture is otherwise silently 1x
+	bool wantGl = renderer && !strcmp(renderer, "OpenGL"), wantVulkan = renderer && !strcmp(renderer, "Vulkan");
+	if ((wantGl && !askContext()) || (wantVulkan && !askVulkan())) {
+		const char* asked = wantGl ? "OpenGL" : "Vulkan";
+		if (wantGl ? askVulkan() : askContext()) {
+			char text[160];
+			snprintf(text, sizeof text, "No %s for the core with this video driver: the %s renderer draws", asked, wantGl ? "Vulkan" : "OpenGL");
+			showMessage(text, 360);
+		} else {
+			char text[160];
+			snprintf(text, sizeof text, "No %s for the core with this video driver: the software renderer draws", asked);
+			showMessage(text, 360);
+		}
 	}
 	showOptions();
 	return true;
