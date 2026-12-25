@@ -602,6 +602,14 @@ int main(int argc, char** argv) {
 			if (gpuTime.on) gpuGlRun(p, gpuTimeOn, &gpuTime);
 		}
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
+		if (p->sio.pad[0].negcon) {
+			// (a NeGcon: Cross holds I down, Square II, the twist centred)
+			uint16_t b = p->sio.pad[0].buttons;
+			p->sio.pad[0].analog[0] = b & 0x4000 ? 0xFF : 0;
+			p->sio.pad[0].analog[1] = b & 0x8000 ? 0xFF : 0;
+			p->sio.pad[0].twist = 0x80;
+			p->sio.pad[0].buttons = b & ~0xC000;
+		}
 		if (p->sio.pad[0].gun) {
 			uint16_t b = p->sio.pad[0].buttons;
 			sioGunInput(p, &p->sio.pad[0], aimX, aimY, false, (b & 0x2000 ? 1 : 0) | (b & 8 ? 2 : 0) | (b & 0x4000 ? 4 : 0));
