@@ -110,6 +110,34 @@ static void adcWrite(struct Adc* c, bool cs, bool clock, bool di) {
 	c->di = di;
 }
 
+// A dance stage's board (GN845-PWB(B)), one for each side. The game clocks 13 bits to it; at the right ones it
+// answers over two of the side's own sensor lines for 22 clocks, which is how the game knows it's there.
+struct Stage {
+	bool clock;
+	uint16_t shift;
+	uint8_t answering;  // clocks into the answer, from 1 (0: none)
+};
+enum { STAGE_WORD = 0xC90, STAGE_ANSWER = 22 };
+
+static void stageWrite(struct Stage* g, bool data, bool clock) {
+	if (clock && !g->clock) {
+		g->shift = (uint16_t) (g->shift >> 1 | data << 12);
+		if (g->answering) {
+			if (++g->answering > STAGE_ANSWER) g->answering = 0;
+		} else if (g->shift == STAGE_WORD) {
+			g->answering = 1;
+		}
+	}
+	g->clock = clock;
+}
+
+// The sensors a side lets through: while it answers, up is high on every second clock and right on two
+static uint32_t stageLines(const struct Stage* g) {
+	if (!g->answering) return 0xFF;
+	int const n = g->answering - 1;
+	return 0xFF & ~(uint32_t) (SYS573_RIGHT | SYS573_UP) | (n & 1 ? SYS573_UP : 0) | (n == 1 || n == 2 ? SYS573_RIGHT : 0);
+}
+
 struct Sys573 {
 	struct Flash flash[8];  // pairs, the even bytes' chip then the odd's
 	struct Adc adc;
@@ -120,6 +148,8 @@ struct Sys573 {
 	uint32_t h8Size, h8At;
 	bool h8Clock;
 	uint32_t held[2];
+	bool hasStage;
+	struct Stage stage[2];
 	struct Atapi drive;
 	bool driveIrq;
 	struct X76 lock;     // the security cartridge's chip
@@ -186,7 +216,9 @@ static uint32_t in1(struct Sys573* s) {
 }
 
 static uint32_t in2(struct Sys573* s) {
-	return 0xFFFFFFFF & ~((s->held[0] & 0xFF) << 8 | (s->held[1] & 0xFF));
+	uint32_t v = 0xFFFFFFFF & ~((s->held[0] & 0xFF) << 8 | (s->held[1] & 0xFF));
+	if (s->hasStage) v &= 0xFFFF0000 | stageLines(&s->stage[0]) << 8 | stageLines(&s->stage[1]);
+	return v;
 }
 
 static uint32_t in3(struct Sys573* s) {
@@ -283,6 +315,8 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		s->control = (uint16_t) ((s->control & ~mask) | (v & mask));
 	} else if (a >= 0x1F620000 && a < 0x1F624000) {
 		if (mask & 0xFF) nvramWrite(p, s, (a & 0x3FFF) >> 1, (uint8_t) v);
+	} else if (s->hasStage && (a == 0x1F640080 || a == 0x1F640088)) {  // (its other bits and 90, 98 are lamps)
+		stageWrite(&s->stage[a >> 3 & 1], v & 0x20, v & 4);
 	} else if (a == 0x1F6A0000) {
 		s->security = (uint16_t) ((s->security & ~mask) | (v & mask));
 		if (s->hasLock) x76Write(&s->lock, s->security & 1, s->security & 2, s->security & 4, s->security & 8);
@@ -330,6 +364,7 @@ void sys573Reset(struct Psx* p) {
 	atapiReset(&s->drive);
 	s->driveIrq = false;
 	x76Reset(&s->lock);
+	memset(s->stage, 0, sizeof s->stage);
 	for (int i = 0; i < 8; i++) {
 		s->flash[i].step = s->flash[i].mode = 0;
 		s->flash[i].erase = false;
@@ -381,7 +416,9 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	s->clockAt = p->cycles;
 	s->adc.out = s->adc.cs = true;
 	for (int i = 0; i < 4; i++) s->adc.in[i] = 0x80;
+	s->hasStage = !strcmp(arcGame.set->init, "ddr");
 	s->log = getenv("PSX_ARCLOG") != NULL;
+	s->drive.log = s->log;
 	memcpy(p->bios, bios->data, BIOS_SIZE);
 	psxRamMegabytes(p, 4);
 	p->gpu.rowMask = 1023;  // (2 MB of VRAM; the software renderer at 1x draws it)

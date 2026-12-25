@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "arcade/atapi.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // Written from the ATA/ATAPI-4 and MMC standards' command descriptions, with MAME read for what the games ask
@@ -310,6 +311,7 @@ static void done(struct Atapi* d, bool good) {
 	d->status = (uint8_t) (READY | SEEK_DONE | (good ? 0 : ERR));
 	d->error = good ? 0 : (uint8_t) (d->key << 4);
 	d->reason = REASON_COMMAND | REASON_IN;
+	d->bytes = 0;  // (a program that reads as many as this says would take more otherwise)
 	d->left = d->size = d->at = 0;
 	d->irq = true;
 }
@@ -371,6 +373,11 @@ void atapiRun(struct Atapi* d, int64_t now) {
 		else if (!d->left) done(d, true);
 		else if (isRead(d)) later(d, now, NEXT_DATA, time + (int64_t) (burst(d) + 2047) / 2048 * TIME_SECTOR);
 		else data(d);
+		if (d->log) {
+			fprintf(stderr, "atapi packet");
+			for (int i = 0; i < 12; i++) fprintf(stderr, " %02x", d->packet[i]);
+			fprintf(stderr, " -> status %02x sense %x/%02x size %u left %u\n", d->status, d->key, d->asc, d->size, d->left);
+		}
 		break;
 	}
 	case NEXT_DATA: data(d); break;
@@ -406,7 +413,7 @@ static void identify(struct Atapi* d) {
 	d->buffer[1] = 0x85;  // a CD-ROM drive
 	for (int i = 0; i < 40; i++) d->buffer[54 + (i ^ 1)] = (uint8_t) model[i];
 	for (int i = 0; i < 8; i++) d->buffer[46 + (i ^ 1)] = (uint8_t) firmware[i];
-	d->buffer[99] = 0x03;  // LBA and DMA
+	d->buffer[99] = 0x0F;  // LBA, DMA, and IORDY, which can be turned off (the dance games ask for that)
 	d->at = 0;
 	d->size = 512;
 	d->left = 0;
@@ -420,6 +427,7 @@ static void identify(struct Atapi* d) {
 
 static void command(struct Atapi* d, int64_t now, uint8_t v) {
 	d->irq = false;
+	if (d->log && v != 0xA0) fprintf(stderr, "atapi command %02x feature %02x reason %02x head %02x\n", v, d->feature, d->reason, d->head);
 	if ((d->head & 0x10) && v != 0x90) return;  // (there's no second drive)
 	switch (v) {
 	case 0x08: atapiReset(d); break;

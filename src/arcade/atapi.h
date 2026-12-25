@@ -11,6 +11,7 @@
 struct Atapi {
 	struct Disc* disc;
 	struct Toc toc;
+	bool log;           // its commands, to stderr
 	uint8_t status, error, feature, reason, sector, head, control;
 	uint16_t bytes;     // the byte count registers
 	bool irq;           // its interrupt line
