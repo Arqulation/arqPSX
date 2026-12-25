@@ -56,7 +56,8 @@ installing, and RetroArch's Disc Control menu changes discs too. On cabinets wit
 slots are the core's two memory cards.
 
 Not emulated: the unit that links drum and guitar cabinets (the games that insist on it stop at their
-start-up check), and the gun game's gun.
+start-up check), the martial arts game's sensors, and
+the gun game's aim.
 
 Coin is Select, the test switch is R3 and Service is L3; the cabinet's own controls are on the
 D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The picture is always the

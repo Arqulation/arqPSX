@@ -145,7 +145,7 @@ static uint32_t stageLines(const struct Stage* g) {
 }
 
 // A control's switch: the bits of a port it turns over while it's held, by its player and bit of enum
-enum { PORT_IN1, PORT_IN2, PORT_IN3, PORT_REEL, PORT_PADS, PORTS };
+enum { PORT_IN1, PORT_IN2, PORT_IN3, PORT_REEL, PORT_PADS, PORT_KICK1, PORT_KICK2, PORT_KICK3, PORT_GUNSAFE, PORTS };
 struct Wire {
 	uint8_t port, player;
 	uint32_t held, mask;
@@ -169,6 +169,10 @@ struct Sys573 {
 	struct Reader* reader;  // the players' memory cards' (NULL: none)
 	int8_t discAt;          // in arcGame.discs, -1 for none
 	bool discChosen;        // the player has changed it, so it's no longer done for them
+	bool hasKick, hasGun;   // the kicking game's three rows of beams; the gun game's gun and its motors
+	struct Ds2401 boardId;  // the number of the board either is on
+	uint8_t shutter;        // the gun game's tank shutter: 0 shut to 100 open
+	bool cableOut;
 	bool hasPads;           // the boxing game's 6 punch pads, on a converter in the cartridge
 	struct Adc padAdc;
 	int32_t padOut[6];      // how far motors have pushed each out, in cycles of PAD_TIME
@@ -249,7 +253,7 @@ static uint32_t pressed(const struct Sys573* s, int port) {
 
 // The set's list of what its cabinet's controls are wired to, as wires
 static void wire(struct Sys573* s) {
-	static const char* const ports[PORTS] = { "IN1", "IN2", "IN3", "uPD4701_switches", "PADS" };
+	static const char* const ports[PORTS] = { "IN1", "IN2", "IN3", "uPD4701_switches", "PADS", "KICK_SENSOR1", "KICK_SENSOR2", "KICK_SENSOR3", "SENSOR" };
 	static const uint32_t buttons[10] = { SYS573_BUTTON1, SYS573_BUTTON2, SYS573_BUTTON3, SYS573_BUTTON4, SYS573_BUTTON5, SYS573_BUTTON6,
 	                                      SYS573_BUTTON7, SYS573_BUTTON8, SYS573_BUTTON9, SYS573_BUTTON10 };
 	const struct ArcInputList* list = &arcInputs[arcGame.set->inputs];
@@ -319,13 +323,15 @@ static uint32_t in1(struct Psx* p, struct Sys573* s) {
 static uint32_t in2(struct Sys573* s) {
 	uint32_t v = ~pressed(s, PORT_IN2);
 	if (s->solo) v &= ~0x80u;
+	if (s->hasGun && s->shutter) v &= ~0x100u;
 	for (int i = 0; i < 2; i++) if (s->knobMask[i]) v = (v & ~s->knobMask[i]) | (s->knobMask[i] & (s->knob[i] * 0x101u));
 	if (s->hasStage) v &= 0xFFFF0000 | stageLines(&s->stage[0]) << 8 | stageLines(&s->stage[1]);
 	return v;
 }
 
 static uint32_t in3(struct Sys573* s) {
-	return ~pressed(s, PORT_IN3);
+	uint32_t const v = ~pressed(s, PORT_IN3);
+	return s->hasGun && !s->cableOut ? v & ~0x02000000u : v;
 }
 
 // The drive's interrupt is the CPU's 10, and it's next to be run when it's done with what it's at
@@ -395,6 +401,21 @@ static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 		return s->nvram[o];
 	}
 	if (s->digital && a >= 0x1F640000 && a < 0x1F640100) return digitalRead(s->digital, p->cycles, a & 0xFE);
+	if (s->hasKick && a >= 0x1F640000 && a < 0x1F640100) {
+		switch (a & 0xFE) {
+			case 0x80: return (uint16_t) ((~pressed(s, PORT_KICK1) & ~0x100u) | (ds2401Read(&s->boardId, p->cycles) ? 0x100 : 0));
+			case 0x90: return (uint16_t) ~pressed(s, PORT_KICK2);
+			case 0xA0: return (uint16_t) ~pressed(s, PORT_KICK3);
+		}
+		return 0;
+	}
+	if (s->hasGun && a >= 0x1F640000 && a < 0x1F640100) {
+		switch (a & 0xFE) {  // (how the gun's aim is read isn't known: it's held at the middle)
+			case 0x80: return 0x2F | (ds2401Read(&s->boardId, p->cycles) ? 0x80 : 0);
+			case 0x88: return pressed(s, PORT_GUNSAFE) ? 0 : 0x80;
+		}
+		return 0;
+	}
 	if (s->hasReel && (a == 0x1F640098 || a == 0x1F64009A)) {
 		uint16_t const n = (uint16_t) ((s->reelAt - s->reelZero) & 0xFFF);
 		return a & 2 ? (uint16_t) (n >> 8 | (pressed(s, PORT_REEL) ? 0x20 : 0)) : n & 0xFF;
@@ -448,6 +469,15 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		padsMove(p, s);
 		int const half = a >> 3 & 1;
 		for (int i = 0; i < (half ? 2 : 4); i++) s->padMotor[motors[half][i].pad] = (int8_t) ((v >> motors[half][i].out & 1) - (v >> motors[half][i].in & 1));
+	} else if (s->hasKick && a == 0x1F6400C0) {
+		ds2401Write(&s->boardId, p->cycles, !(v & 0x8000));
+	} else if (s->hasGun && a == 0x1F640098) {
+		ds2401Write(&s->boardId, p->cycles, v & 0x20);
+	} else if (s->hasGun && a == 0x1F6400A8) {
+		if ((v & 0xA0) == 0x20) s->cableOut = true;
+		if ((v & 0xA0) == 0x80) s->cableOut = false;
+		if ((v & 0x0A) == 0x02 && s->shutter > 0) s->shutter--;
+		if ((v & 0x0A) == 0x08 && s->shutter < 100) s->shutter++;
 	} else if (s->hasReel && a == 0x1F6400A0) {
 		s->reelZero = s->reelAt;
 	} else if (s->digital && a >= 0x1F640000 && a < 0x1F640100) {
@@ -531,6 +561,7 @@ void sys573Reset(struct Psx* p) {
 	s->driveIrq = false;
 	cartridgeReset(s->cartridge);
 	memset(s->stage, 0, sizeof s->stage);
+	ds2401Reset(&s->boardId);
 	if (s->digital) digitalReset(s->digital, p->cycles);
 	if (s->reader) readerReset(s->reader);
 	for (int i = 0; i < 8; i++) {
@@ -634,6 +665,11 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	wire(s);
 	s->hasStage = !strcmp(arcGame.set->init, "ddr");
 	s->solo = !strcmp(arcGame.set->machine, "ddrs2k") || !strcmp(arcGame.set->machine, "ddr4ms") || !strcmp(arcGame.set->machine, "ddrsbm");
+	s->hasKick = !strcmp(arcGame.set->machine, "kicknkick");
+	s->hasGun = !strcmp(arcGame.set->machine, "gunmania");
+	const struct ArcMemory* boardId = arcMemory("ds2401_id");
+	if (boardId && boardId->size == sizeof s->boardId.id) memcpy(s->boardId.id, boardId->data, sizeof s->boardId.id);
+	ds2401Reset(&s->boardId);
 	for (size_t i = 0; i < sizeof machines / sizeof *machines; i++) {
 		if (strcmp(arcGame.set->machine, machines[i].name)) continue;
 		bool made = true;
@@ -714,6 +750,9 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->padMotor);
 	STATE(s, b->padsAt);
 	STATE(s, b->driveIrq);
+	STATE(s, b->boardId);
+	STATE(s, b->shutter);
+	STATE(s, b->cableOut);
 	uint8_t slot = b->cartridge != b->cartridges;
 	STATE(s, slot);
 	int8_t disc = b->discAt;
@@ -735,6 +774,9 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	if (!s->load || !s->data) return;
 	b->cartridge = &b->cartridges[slot && b->cartridges[1].lock != LOCK_NONE];
 	STATE_BOOLS(&b->adc.cs, &b->adc.clock, &b->adc.di, &b->adc.out, &b->h8Clock, &b->stage[0].clock, &b->stage[1].clock, &b->driveIrq);
+	STATE_BOOLS(&b->cableOut);
+	ds2401Loaded(&b->boardId, p->cycles);
+	if (b->shutter > 100) b->shutter = 100;
 	if (b->h8At >= b->h8Size) b->h8At = b->h8Size ? b->h8Size - 1 : 0;
 	STATE_BOOLS(&b->padAdc.cs, &b->padAdc.clock, &b->padAdc.di, &b->padAdc.out);
 	b->adc.wide = false;

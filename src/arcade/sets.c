@@ -116,7 +116,7 @@ static bool exists(const char* path) {
 }
 
 // A set's disc: in a folder of its own or of a set it comes from, or among the zips
-static bool findDisc(const struct ArcSet* set, const char* disc, char* path, size_t size) {
+static bool discNamed(const struct ArcSet* set, const char* disc, char* path, size_t size) {
 	char folder[4096];
 	folderOf(gamePath, folder, sizeof(folder));
 	for (int pass = 0; pass < 2; pass++) {
@@ -135,6 +135,24 @@ static bool findDisc(const struct ArcSet* set, const char* disc, char* path, siz
 		}
 	}
 	*path = 0;
+	return false;
+}
+
+// Sets that differ only in their cartridge list the same image under names of their own, and a collection
+// keeps it once: by its checksum, it's looked for under the others' names too.
+static bool findDisc(const struct ArcSet* set, const struct ArcRom* rom, char* path, size_t size) {
+	if (discNamed(set, arcStrings[rom->name], path, size)) {
+		return true;
+	}
+	for (int i = 0; rom->crc && i < arcSetCount; i++) {
+		for (unsigned r = 0; r < arcSets[i].regions; r++) {
+			const struct ArcRegion* const region = &arcRegions[arcSets[i].firstRegion + r];
+			const struct ArcRom* const other = region->count ? &arcRoms[region->first] : NULL;
+			if (other && other->op == ARC_ROM_DISC && other->crc == rom->crc && discNamed(&arcSets[i], arcStrings[other->name], path, size)) {
+				return true;
+			}
+		}
+	}
 	return false;
 }
 
@@ -385,7 +403,7 @@ bool arcGameLoad(const struct ArcSet* set, const char* path, const char* systemF
 			if (place < 0) {
 				continue;
 			}
-			if (findDisc(set, disc, found, sizeof(found))) {
+			if (findDisc(set, &arcRoms[region->first], found, sizeof(found))) {
 				snprintf(discs[place], sizeof(discs[place]), "%s", found);
 			} else if (!isDisc(path)) {
 				return fail(problem, size, "the disc of \"%s\" is missing: %s.chd, in a folder called %s beside the zip", set->name, disc, set->name);
