@@ -259,6 +259,10 @@ struct Psx {
 	unsigned vramReadBacks, vramRectReads, vramLeftOut, rectRead[5], windowFrames;
 	int64_t readNs;
 	bool pictureOff;  // a frame the frontend won't show: no picture made
+	// Progressive 480i's lines, kept until the field's last (where in the picture, VRAM's line, and the rest
+	// as JOB_LINE has them): read as the beam goes, a picture redrawn in place shows half drawn
+	uint32_t fieldLines[576][6];
+	int fieldLineCount;
 	// Frame skip, Fast and Balanced: after each buffer the game draws, frameSkip more not drawn (-1:
 	// one when skipAdvice says so). Only drawings outside the buffer shown are left out, so a skipped
 	// buffer is never shown (shownDrawn false while it is)

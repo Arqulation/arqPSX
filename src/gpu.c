@@ -3191,6 +3191,36 @@ static bool lineKept(struct GpuThread* t, uint32_t row, const uint32_t* w) {
 	return false;
 }
 
+// A line of the picture made: at in it, from VRAM's line y.
+static void showLine(struct Psx* p, uint32_t at, uint32_t y, int32_t xs, int32_t xe, int32_t dmw, int32_t fbx, bool mode24) {
+	struct Gpu* g = &p->gpu;
+	struct GpuThread* t = p->gpuThread;
+	if (p->pictureOff || (p->gpuGl && (!p->softPicture || p->gpuOnly))) {
+		if (t) {
+			t->forget = true;
+			t->lateReady = false;
+		}
+	} else if (t) {
+		uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 | t->lateBuffer << 2 };
+		// (a frame late, each line drawn: the other picture doesn't have it)
+		if ((p->pictureLate && t->g.hires) || (p->pictureLateAll && t->lateFrame) || !lineKept(t, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
+	} else if (p->picture565) {
+		linePixels565((uint16_t*) g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
+	} else {
+		linePixels(g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
+	}
+}
+
+// Progressive 480i is read all at once at the field's end: a game that redraws its one picture each
+// field has the console leave the lines on show alone, but here they are cleared and drawn too.
+static void showField(struct Psx* p) {
+	for (int i = 0; i < p->fieldLineCount; i++) {
+		const uint32_t* l = p->fieldLines[i];
+		showLine(p, l[0], l[1], (int32_t) l[2], (int32_t) l[3], (int32_t) l[4], (int32_t) (l[5] >> 1), l[5] & 1);
+	}
+	p->fieldLineCount = 0;
+}
+
 static void outputLine(struct Psx* p) {
 	struct Gpu* g = &p->gpu;
 	uint32_t dmc = (g->displayMode & 0x40) ? 4 : (g->displayMode & 3);
@@ -3221,22 +3251,13 @@ static void outputLine(struct Psx* p) {
 	for (int other = 0; other <= (interlace && g->progressive); other++) {
 		uint32_t at = other ? (uint32_t) ((line ^ 1) * FB_WIDTH + (DRXBO - dmpa)) : offset;
 		uint32_t y = other && p->mode != MODE_EXACT ? (g->curLineY - g->fieldReadout + !g->fieldReadout) & 0x1FF : g->curLineY;
-		struct GpuThread* t = p->gpuThread;
-		if (p->pictureOff || (p->gpuGl && (!p->softPicture || p->gpuOnly))) {
-			if (t) {
-				t->forget = true;
-				t->lateReady = false;
-			}
-		} else if (t) {
-			uint32_t w[7] = { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx, mode24 | p->picture565 << 1 | t->lateBuffer << 2 };
-			// (a frame late, each line drawn: the other picture doesn't have it)
-			if ((p->pictureLate && t->g.hires) || (p->pictureLateAll && t->lateFrame) || !lineKept(t, at / FB_WIDTH, w)) queueJob(p, JOB_LINE, w, 7, 0);
-		} else if (p->picture565) {
-			linePixels565((uint16_t*) g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
+		if (interlace && g->progressive && p->mode != MODE_EXACT && p->fieldLineCount < 576) {
+			memcpy(p->fieldLines[p->fieldLineCount++], (uint32_t[6]) { at, y, (uint32_t) xs, (uint32_t) xe, (uint32_t) dmw, (uint32_t) fbx << 1 | mode24 }, sizeof p->fieldLines[0]);
 		} else {
-			linePixels(g->frame + at, &g->vram[y * 1024], xs, xe, dmw, fbx, mode24);
+			showLine(p, at, y, xs, xe, dmw, fbx, mode24);
 		}
 	}
+	if (g->scanline == first + count - 1) showField(p);
 	g->frameX = DRXBO;
 	g->frameW = dmw - dmpa * 2;
 	g->frameH = count << interlace;
@@ -3345,6 +3366,7 @@ static void runLines(struct Psx* p, int64_t sys) {
 			}
 		}
 		if (g->scanline == g->vEnd && !g->inVblank) {
+			showField(p);  // (before the game hears of it and draws the next)
 			g->inVblank = true;
 			g->curYOffset = 0;
 			g->fieldReadout = (g->displayMode & 0x24) == 0x24 ? !g->field : false;
