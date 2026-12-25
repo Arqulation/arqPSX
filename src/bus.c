@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "psx.h"
+#include "arcade/sys573.h"
 
 // Physical memory map; the CPU's segments mirror it. Wait states per Mednafen. Byte and halfword
 // stores reach I/O registers with the CPU register's whole value, as the I/O bus carries it all
@@ -15,6 +16,28 @@ static inline uint32_t physical(uint32_t address) {
 }
 
 static uint32_t ioReadInner(struct Psx* p, uint32_t a, int size);
+
+// An arcade board's expansion bus: 16 bits wide, a word taking two goes at it
+static __attribute__((noinline, cold)) uint32_t boardRead(struct Psx* p, uint32_t a, int size) {
+	if (p->cycles >= p->nextEvent) psxEvents(p);
+	p->ioReads++;
+	p->cycles += size == 4 ? 14 : 7;
+	if (size == 4) return sys573Read(p, a) | (uint32_t) sys573Read(p, a + 2) << 16;
+	uint32_t const v = sys573Read(p, a & ~1u);
+	return a & 1 ? v >> 8 : v;
+}
+
+static __attribute__((noinline, cold)) void boardWrite(struct Psx* p, uint32_t a, uint32_t v, int size) {
+	if (p->cycles >= p->nextEvent) psxEvents(p);
+	if (size == 4) {
+		sys573Write(p, a, (uint16_t) v, 0xFFFF);
+		sys573Write(p, a + 2, (uint16_t) (v >> 16), 0xFFFF);
+	} else if (size == 2) {
+		sys573Write(p, a, (uint16_t) v, 0xFFFF);
+	} else {
+		sys573Write(p, a & ~1u, (uint16_t) ((v & 0xFF) << (a & 1) * 8), (uint16_t) (0xFF << (a & 1) * 8));
+	}
+}
 
 static uint32_t ioRead(struct Psx* p, uint32_t a, int size) {
 	uint32_t v = ioReadInner(p, a, size);
@@ -156,6 +179,7 @@ uint32_t busRead32(struct Psx* p, uint32_t address) {
 		return p->cpu.biu;
 	}
 	if (a >= 0x1F000000 && a < 0x1F800000) {
+		if (p->sys573) return boardRead(p, a, 4);
 		return 0xFFFFFFFF;
 	}
 	return 0;
@@ -178,6 +202,7 @@ uint16_t busRead16(struct Psx* p, uint32_t address) {
 		return ioRead(p, a, 2);
 	}
 	if (a >= 0x1F000000 && a < 0x1F800000) {
+		if (p->sys573) return boardRead(p, a, 2);
 		return 0xFFFF;
 	}
 	return 0;
@@ -196,6 +221,7 @@ uint8_t busRead8(struct Psx* p, uint32_t address) {
 		return ioRead(p, a, 1);
 	}
 	if (a >= 0x1F000000 && a < 0x1F800000) {
+		if (p->sys573) return boardRead(p, a, 1);
 		return 0xFF;
 	}
 	return 0;
@@ -209,6 +235,8 @@ void busWrite32(struct Psx* p, uint32_t address, uint32_t value) {
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 4);
+	} else if (p->sys573 && a >= 0x1F000000 && a < 0x1F800000) {
+		boardWrite(p, a, value, 4);
 	} else if (a == 0xFFFE0130) {
 		uint32_t old = p->cpu.biu;
 		p->cpu.biu = value & ~0x440u;
@@ -233,6 +261,8 @@ void busWrite16(struct Psx* p, uint32_t address, uint32_t value) {
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 2);
+	} else if (p->sys573 && a >= 0x1F000000 && a < 0x1F800000) {
+		boardWrite(p, a, value, 2);
 	}
 }
 
@@ -244,5 +274,7 @@ void busWrite8(struct Psx* p, uint32_t address, uint32_t value) {
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 1);
+	} else if (p->sys573 && a >= 0x1F000000 && a < 0x1F800000) {
+		boardWrite(p, a, value, 1);
 	}
 }

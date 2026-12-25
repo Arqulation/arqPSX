@@ -194,6 +194,7 @@ struct Sio {
 struct Disc;
 struct GpuThread;
 struct GpuGl;
+struct Sys573;
 
 // How closely the emulation follows the hardware: Fast (the default) as PCSX-ReARMed does, Balanced as
 // SwanStation does, Exact as Mednafen does.
@@ -277,6 +278,7 @@ struct Psx {
 	uint8_t codePage[RAM_MAX >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
 	struct Sio sio;
 	struct Disc* disc;
+	struct Sys573* sys573;  // the arcade board around it (arcade/sys573.h), when it isn't a console
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began
 	int traceIo;  // I/O accesses still to print
@@ -400,6 +402,7 @@ void jitForgetLoops(struct Psx* p);
 void jitRamSize(struct Psx* p);
 // A development console's 8 MB of RAM, or the 2 MB (restart)
 void psxRam8(struct Psx* p, bool on);
+void psxRamMegabytes(struct Psx* p, int megabytes);  // 2, 4 (an arcade board's) or 8
 bool jitRun(struct Psx* p, int64_t until);
 void jitInvalidate(struct Psx* p, uint32_t offset);
 uint32_t jitDescribe(struct Psx* p, const void* address, uint32_t* instr, int* version);

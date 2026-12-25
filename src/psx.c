@@ -13,6 +13,7 @@
 #include "psx.h"
 #include "disc.h"
 #include "pgxp/pgxp_main.h"
+#include "arcade/sys573.h"
 
 static size_t psxBytes(void) {
 	return (sizeof(struct Psx) + 4095) & ~(size_t) 4095;
@@ -83,7 +84,11 @@ struct Psx* psxCreate(void) {
 }
 
 void psxRam8(struct Psx* p, bool on) {
-	p->ramMask = (on ? RAM_MAX : RAM_SIZE) - 1;
+	psxRamMegabytes(p, on ? 8 : 2);
+}
+
+void psxRamMegabytes(struct Psx* p, int megabytes) {
+	p->ramMask = (uint32_t) megabytes * 1024 * 1024 - 1;
 	memset(p->codePage, 0, sizeof p->codePage);
 	jitRamSize(p);
 }
@@ -139,6 +144,7 @@ void psxReset(struct Psx* p) {
 	spuReset(p);
 	cdromReset(p);
 	mdecReset(p);
+	if (p->sys573) sys573Reset(p);
 	p->sio.mode = p->sio.control = p->sio.baud = 0;
 	p->sio.txPending = p->sio.txBusy = p->sio.rxAvail = p->sio.irq = false;
 	p->sio.dsrAt = p->sio.dsrUntil = 0;

@@ -1,0 +1,309 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "arcade/sys573.h"
+
+#include "arcade/sets.h"
+#include "psx.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+// Written from the chips' data sheets, with MAME's ksys573 driver read for how the board wires them.
+
+enum { FLASH_SIZE = 0x200000, FLASH_SECTOR = 0x10000, NVRAM_SIZE = 0x2000 };
+
+// A Fujitsu MBM29F016A: 2 MB in 64 KB sectors. Commands follow the unlock bytes AA and 55. Programming
+// and erasing are done at once, so the status its reads give meanwhile is never seen.
+struct Flash {
+	uint8_t* data;
+	uint8_t step;  // unlock bytes seen
+	uint8_t mode;
+	bool erase;    // 80 was given: the next command erases
+};
+enum { FLASH_READ, FLASH_IDENTIFY, FLASH_PROGRAM };
+
+static uint8_t flashRead(const struct Flash* f, uint32_t a) {
+	if (f->mode == FLASH_IDENTIFY) return (a & 0xFF) == 0 ? 0x04 : (a & 0xFF) == 1 ? 0xAD : 0;
+	return f->data[a & (FLASH_SIZE - 1)];
+}
+
+static void flashWrite(struct Flash* f, uint32_t a, uint8_t v) {
+	a &= FLASH_SIZE - 1;
+	if (f->mode == FLASH_PROGRAM) {
+		f->data[a] &= v;  // (bits only go to 0)
+		f->mode = FLASH_READ;
+		return;
+	}
+	if (v == 0xF0) {
+		f->mode = FLASH_READ;
+		f->step = 0;
+		f->erase = false;
+		return;
+	}
+	if (f->step == 0 && v == 0xAA) {
+		f->step = 1;
+		return;
+	}
+	if (f->step == 1 && v == 0x55) {
+		f->step = 2;
+		return;
+	}
+	bool const unlocked = f->step == 2, erase = f->erase;
+	f->step = 0;
+	f->erase = false;
+	if (!unlocked) return;
+	if (erase) {
+		if (v == 0x30) memset(f->data + (a & ~(uint32_t) (FLASH_SECTOR - 1)), 0xFF, FLASH_SECTOR);
+		else if (v == 0x10) memset(f->data, 0xFF, FLASH_SIZE);
+	} else if (v == 0x80) f->erase = true;
+	else if (v == 0x90) f->mode = FLASH_IDENTIFY;
+	else if (v == 0xA0) f->mode = FLASH_PROGRAM;
+}
+
+// National's ADC0834: 4 channels, read a bit at a time. After CS falls: a start bit, single-ended or
+// differential, odd or even, select, then a clock to settle and the 8 bits from the highest.
+struct Adc {
+	uint8_t in[4];
+	bool cs, clock, di, out;
+	uint8_t bits, setup, value;
+};
+
+static void adcWrite(struct Adc* c, bool cs, bool clock, bool di) {
+	if (cs) {
+		c->bits = c->setup = 0;
+		c->out = true;
+	} else if (clock && !c->clock) {
+		// (it takes its input as the clock rises)
+		if (c->bits == 0) {
+			if (di) c->bits = 1;
+		} else if (c->bits < 4) {
+			c->setup = (uint8_t) (c->setup << 1 | di);
+			if (++c->bits == 4) {
+				bool const single = c->setup & 4, odd = c->setup & 2;
+				int const pair = (c->setup & 1) * 2;
+				if (single) {
+					c->value = c->in[pair + odd];
+				} else {
+					int const d = c->in[pair + odd] - c->in[pair + !odd];
+					c->value = d < 0 ? 0 : (uint8_t) d;
+				}
+			}
+		}
+	} else if (!clock && c->clock && c->bits >= 4) {
+		// (and gives its output as it falls: a leading 0, then the value)
+		int const n = c->bits - 4;
+		c->out = n == 0 ? 0 : n <= 8 ? c->value >> (8 - n) & 1 : n <= 15 ? c->value >> (n - 8) & 1 : 0;
+		if (c->bits < 255) c->bits++;
+	}
+	c->cs = cs;
+	c->clock = clock;
+	c->di = di;
+}
+
+struct Sys573 {
+	struct Flash flash[8];  // pairs, the even bytes' chip then the odd's
+	struct Adc adc;
+	uint16_t control, security;
+	uint8_t nvram[NVRAM_SIZE];  // an M48T58's, its last 8 bytes the clock's registers
+	int64_t clockBase, clockAt;  // the seconds since 1970 it showed at a cycle
+	const uint8_t* h8;  // what the I/O microcontroller answers at power-on, 4 bits a clock
+	uint32_t h8Size, h8At;
+	bool h8Clock;
+	uint32_t held[2];
+	bool log;
+};
+
+// --- the M48T58's clock: BCD, copied out while its read bit is set
+
+static uint8_t bcd(int v) {
+	return (uint8_t) (v / 10 << 4 | v % 10);
+}
+static int unbcd(uint8_t v) {
+	return (v >> 4) * 10 + (v & 15);
+}
+
+static void clockShow(struct Psx* p, struct Sys573* s) {
+	uint8_t* r = s->nvram + NVRAM_SIZE - 8;
+	if (r[0] & 0xC0) return;  // (held while it's read or written)
+	time_t const now = (time_t) (s->clockBase + (p->cycles - s->clockAt) / CPU_HZ);
+	struct tm t;
+	gmtime_r(&now, &t);
+	r[1] = (r[1] & 0x80) | bcd(t.tm_sec);
+	r[2] = bcd(t.tm_min);
+	r[3] = bcd(t.tm_hour);
+	r[4] = (r[4] & 0xC0) | (uint8_t) (t.tm_wday + 1);
+	r[5] = bcd(t.tm_mday);
+	r[6] = bcd(t.tm_mon + 1);
+	r[7] = bcd(t.tm_year % 100);
+}
+
+static void nvramWrite(struct Psx* p, struct Sys573* s, uint32_t a, uint8_t v) {
+	uint8_t* r = s->nvram + NVRAM_SIZE - 8;
+	if (a == NVRAM_SIZE - 8) {
+		clockShow(p, s);
+		bool const set = (r[0] & 0x80) && !(v & 0x80);
+		r[0] = v;
+		if (set) {
+			struct tm t = { .tm_sec = unbcd(r[1] & 0x7F), .tm_min = unbcd(r[2] & 0x7F), .tm_hour = unbcd(r[3] & 0x3F),
+			                .tm_mday = unbcd(r[5] & 0x3F), .tm_mon = unbcd(r[6] & 0x1F) - 1, .tm_year = unbcd(r[7]) + (unbcd(r[7]) < 70 ? 100 : 0) };
+			s->clockBase = (int64_t) timegm(&t);
+			s->clockAt = p->cycles;
+		}
+		return;
+	}
+	s->nvram[a] = v;
+}
+
+// --- the bus
+
+static uint32_t in1(struct Sys573* s) {
+	uint32_t v = 0xFFFFFFFF;
+	v &= ~0x8u;  // DIP 4 on: starts from flash
+	if (s->h8) v = (v & ~0xF0u) | (uint32_t) (s->h8[s->h8At] & 15) << 4;
+	if (!s->adc.out) v &= ~0x10000u;
+	v &= ~0x0C000000u;  // both PC card slots...
+	v |= 0x0C000000u;   // ...empty (a card pulls its line low)
+	v &= ~0x00384300u;  // no cartridge, nothing on the JVS port
+	if (s->held[0] & SYS573_COIN) v &= ~0x01000000u;
+	if (s->held[1] & SYS573_COIN) v &= ~0x02000000u;
+	if ((s->held[0] | s->held[1]) & SYS573_SERVICE) v &= ~0x10000000u;
+	return v;
+}
+
+static uint32_t in2(struct Sys573* s) {
+	return 0xFFFFFFFF & ~((s->held[0] & 0xFF) << 8 | (s->held[1] & 0xFF));
+}
+
+static uint32_t in3(struct Sys573* s) {
+	uint32_t v = (s->held[0] & 0xB00) | (s->held[1] & 0xB00) << 16;
+	if ((s->held[0] | s->held[1]) & SYS573_TEST) v |= 0x400;
+	return ~v;
+}
+
+static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
+	if (a < 0x1F400000) {
+		uint32_t const at = (uint32_t) (s->control & 0x3F) << 22 | (a & 0x3FFFFF);
+		if (at < 0x1000000) {
+			struct Flash* f = &s->flash[at >> 22 << 1];
+			uint32_t const o = (at & 0x3FFFFF) >> 1;
+			return (uint16_t) (flashRead(&f[0], o) | flashRead(&f[1], o) << 8);
+		}
+		return 0xFFFF;  // (an empty PC card slot)
+	}
+	int const high = a & 2 ? 16 : 0;
+	switch (a & ~3u) {
+	case 0x1F400000: return 0xFFFF;
+	case 0x1F400004: return (uint16_t) (in1(s) >> high);
+	case 0x1F400008: return high ? 0 : (uint16_t) in2(s);
+	case 0x1F40000C: return (uint16_t) (in3(s) >> high);
+	}
+	if (a >= 0x1F480000 && a < 0x1F4C0010) return 0;  // no drive yet: nothing busy, nothing ready
+	if (a == 0x1F500000) return s->control;
+	if (a >= 0x1F620000 && a < 0x1F624000) {
+		uint32_t const o = (a & 0x3FFF) >> 1;
+		if (o >= NVRAM_SIZE - 8) clockShow(p, s);
+		return s->nvram[o];
+	}
+	if (a == 0x1F6A0000) return s->security;
+	return 0xFFFF;
+}
+
+uint16_t sys573Read(struct Psx* p, uint32_t a) {
+	struct Sys573* s = p->sys573;
+	uint16_t const v = readInner(p, s, a);
+	if (s->log && a >= 0x1F400000 && (a < 0x1F620000 || a >= 0x1F624000)) fprintf(stderr, "573 r %08x = %04x pc %08x frame %u\n", a, v, p->cpu.pc, p->frames);
+	return v;
+}
+
+void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
+	struct Sys573* s = p->sys573;
+	if (s->log && a >= 0x1F400000 && a != 0x1F5C0000 && (a < 0x1F620000 || a >= 0x1F624000)) fprintf(stderr, "573 w %08x = %04x & %04x pc %08x frame %u\n", a, v, mask, p->cpu.pc, p->frames);
+	if (a < 0x1F400000) {
+		uint32_t const at = (uint32_t) (s->control & 0x3F) << 22 | (a & 0x3FFFFF);
+		if (at < 0x1000000) {
+			struct Flash* f = &s->flash[at >> 22 << 1];
+			uint32_t const o = (at & 0x3FFFFF) >> 1;
+			if (mask & 0xFF) flashWrite(&f[0], o, (uint8_t) v);
+			if (mask & 0xFF00) flashWrite(&f[1], o, (uint8_t) (v >> 8));
+		}
+	} else if (a == 0x1F400000) {
+		adcWrite(&s->adc, v & 2, v & 4, v & 1);
+		bool const clock = v & 0x100;
+		if (clock && !s->h8Clock && s->h8At + 1 < s->h8Size) s->h8At++;
+		s->h8Clock = clock;
+	} else if (a == 0x1F500000) {
+		s->control = (uint16_t) ((s->control & ~mask) | (v & mask));
+	} else if (a >= 0x1F620000 && a < 0x1F624000) {
+		if (mask & 0xFF) nvramWrite(p, s, (a & 0x3FFF) >> 1, (uint8_t) v);
+	} else if (a == 0x1F6A0000) {
+		s->security = (uint16_t) ((s->security & ~mask) | (v & mask));
+	}
+	// (0x1F5C0000 the watchdog, 0x1F600000 the lamps)
+}
+
+void sys573Input(struct Psx* p, int player, uint32_t held) {
+	p->sys573->held[player & 1] = held;
+}
+
+void sys573Analog(struct Psx* p, int channel, uint8_t value) {
+	p->sys573->adc.in[channel & 3] = value;
+}
+
+void sys573Reset(struct Psx* p) {
+	struct Sys573* s = p->sys573;
+	s->control = s->security = 0;
+	s->h8At = 0;
+	s->h8Clock = false;
+	for (int i = 0; i < 8; i++) {
+		s->flash[i].step = s->flash[i].mode = 0;
+		s->flash[i].erase = false;
+	}
+}
+
+bool sys573Start(struct Psx* p, char* problem, size_t size) {
+	static const char* const chips[8] = { "29f016a.31m", "29f016a.27m", "29f016a.31l", "29f016a.27l", "29f016a.31j", "29f016a.27j", "29f016a.31h", "29f016a.27h" };
+	const struct ArcMemory* bios = arcMemory("maincpu:rom");
+	if (!bios || bios->size != BIOS_SIZE) {
+		snprintf(problem, size, "the board's BIOS isn't there");
+		return false;
+	}
+	struct Sys573* s = calloc(1, sizeof *s);
+	if (!s) return false;
+	p->sys573 = s;
+	for (int i = 0; i < 8; i++) {
+		const struct ArcMemory* m = arcMemory(chips[i]);
+		if (!(s->flash[i].data = malloc(FLASH_SIZE))) {
+			sys573Stop(p);
+			snprintf(problem, size, "not enough memory");
+			return false;
+		}
+		memset(s->flash[i].data, 0xFF, FLASH_SIZE);  // (erased, for a game that installs itself from its disc)
+		if (m) memcpy(s->flash[i].data, m->data, m->size < FLASH_SIZE ? m->size : FLASH_SIZE);
+	}
+	const struct ArcMemory* nvram = arcMemory("m48t58");
+	if (nvram) memcpy(s->nvram, nvram->data, nvram->size < NVRAM_SIZE ? nvram->size : NVRAM_SIZE);
+	s->nvram[NVRAM_SIZE - 8] = 0;
+	const struct ArcMemory* h8 = arcMemory("h8_response");
+	if (h8 && h8->size) {
+		s->h8 = h8->data;
+		s->h8Size = h8->size;
+	}
+	s->clockBase = 978307200;  // 2001: the frontend sets the real time
+	s->clockAt = p->cycles;
+	s->adc.out = s->adc.cs = true;
+	for (int i = 0; i < 4; i++) s->adc.in[i] = 0x80;
+	s->log = getenv("PSX_ARCLOG") != NULL;
+	memcpy(p->bios, bios->data, BIOS_SIZE);
+	psxRamMegabytes(p, 4);
+	return true;
+}
+
+void sys573Stop(struct Psx* p) {
+	if (!p->sys573) return;
+	for (int i = 0; i < 8; i++) free(p->sys573->flash[i].data);
+	free(p->sys573);
+	p->sys573 = NULL;
+}

@@ -21,6 +21,8 @@
 #include "glr.h"
 #include "texrep.h"
 #include "archive.h"
+#include "arcade/sets.h"
+#include "arcade/sys573.h"
 
 // psxrun bios frames [exe]: runs headless (bios "open" is the built-in one); PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
 // PSXRUN_PRESS="from-to:buttons,..." holds pad 1 buttons (hex, pad order: 0x0008 Start, 0x4000 Cross,
@@ -355,7 +357,15 @@ int main(int argc, char** argv) {
 	}
 	struct Psx* p = psxCreate();
 	if (!strcmp(argv[1], "open")) psxOpenBios(p);
-	else if (!psxLoadBios(p, argv[1])) {
+	else if (!strncmp(argv[1], "arcade:", 7)) {
+		// arcade:set.zip: that set on its board (PSXRUN_PRESS then holds player 1's bits of sys573.h)
+		const struct ArcSet* set = NULL;
+		char problem[512] = "it isn't a set";
+		if (!arcSetsIn(argv[1] + 7, &set, 1) || !arcGameLoad(set, argv[1] + 7, NULL, problem, sizeof problem) || !sys573Start(p, problem, sizeof problem)) {
+			fprintf(stderr, "%s: %s\n", argv[1] + 7, problem);
+			return 1;
+		}
+	} else if (!psxLoadBios(p, argv[1])) {
 		fprintf(stderr, "can't read the BIOS %s\n", argv[1]);
 		return 1;
 	}
@@ -437,7 +447,7 @@ int main(int argc, char** argv) {
 	p->sio.pad[0].analogMode = getenv("PSXRUN_ANALOG") && strcmp(getenv("PSXRUN_ANALOG"), "0");
 	memset(p->sio.pad[0].axes, 128, sizeof p->sio.pad[0].axes);
 	// PSXRUN_RAM8=1: a development console's 8 MB of RAM
-	psxRam8(p, getenv("PSXRUN_RAM8") && strcmp(getenv("PSXRUN_RAM8"), "0"));
+	if (!p->sys573) psxRam8(p, getenv("PSXRUN_RAM8") && strcmp(getenv("PSXRUN_RAM8"), "0"));
 	psxReset(p);
 	if (image) {
 		FILE* f = fopen(image, "rb");
@@ -602,6 +612,7 @@ int main(int argc, char** argv) {
 			if (gpuTime.on) gpuGlRun(p, gpuTimeOn, &gpuTime);
 		}
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
+		if (p->sys573) sys573Input(p, 0, p->sio.pad[0].buttons);
 		if (p->sio.pad[0].negcon) {
 			// (a NeGcon: Cross holds I down, Square II, the twist centred)
 			uint16_t b = p->sio.pad[0].buttons;
