@@ -927,8 +927,25 @@ ALWAYS bool spriteRow(struct Gpu* g, int texMode, uint8_t u, int uInc, uint8_t v
 	}
 	return true;
 #else
-	(void) g; (void) texMode; (void) u; (void) uInc; (void) v; (void) out;
-	return false;
+	// (elsewhere the same texels a lane at a time, from the row as read once)
+	if (!g->roughTime || uInc != 1 || u > 248 || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
+	uint32_t uExt = (u & g->window.xAnd) + g->window.xAdd;
+	uint32_t fx = (uExt >> (2 - texMode)) & 1023, fy = ((v & g->window.yAnd) + g->window.yAdd) & 511;
+	if (fx > 1016) return false;
+	const uint8_t* row = (const uint8_t*) &g->vram[fy * 1024 + fx];
+	uint16_t t[8];
+	if (texMode == 2) {
+		memcpy(t, row, 16);
+	} else if (texMode == 1) {
+		for (int k = 0; k < 8; k++) t[k] = g->clut[row[(uExt & 1) + k]];
+	} else {
+		for (int k = 0; k < 8; k++) {
+			unsigned i = (uExt & 3) + k;
+			t[k] = g->clut[(row[i >> 1] >> ((i & 1) * 4)) & 15];
+		}
+	}
+	memcpy(out, t, 16);
+	return true;
 #endif
 }
 
