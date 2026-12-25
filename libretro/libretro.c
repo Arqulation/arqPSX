@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include "libretro.h"
 #include "options.h"
+#include "arcade.h"
 #include "psx.h"
 #include "stick.h"
 #include "disc.h"
@@ -747,6 +748,7 @@ static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for th
 static void rotation(void) {
 	const char* value = optionValue(environ_cb, "arq_psx_rotation");
 	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
+	if (psx && psx->sys573) r = (r + arcadeRotation()) & 3;
 	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
 }
 
@@ -1268,8 +1270,20 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (optionValue(environ_cb, "arq_psx_draw_threads")) psx->gpuWorkers = !strcmp(optionValue(environ_cb, "arq_psx_draw_threads"), "2") ? 2 : !strcmp(optionValue(environ_cb, "arq_psx_draw_threads"), "Auto") ? 0 : 1;
 	liveOptions();
 	snprintf(gamePath, sizeof gamePath, "%s", game->path);
-	if (archiveIs(game->path) && !openArchive(game->path)) return false;
-	if (hasExtension(game->path, ".exe")) {
+	bool const arcade = arcadeIs(game->path);
+	if (!arcade && archiveIs(game->path) && !openArchive(game->path)) return false;
+	if (arcade) {
+		char text[512] = "";
+		bool const good = arcadeLoad(psx, game->path, environ_cb, text, sizeof text);
+		if (*text) showMessage(text, 900);
+		if (!good) {
+			log_cb(RETRO_LOG_ERROR, "arqPSX: %s\n", text);
+			return false;
+		}
+		arcadeControls(environ_cb);
+		rotation();
+		discs = 0;
+	} else if (hasExtension(game->path, ".exe")) {
 		FILE* f = arqFopen(game->path, "rb");
 		if (!f) return false;
 		fseek(f, 0, SEEK_END);
@@ -1301,10 +1315,16 @@ bool retro_load_game(const struct retro_game_info* game) {
 		psx->pal = false;
 		psx->gpu.forceNtsc = true;
 	}
-	loadBios(psx->region);
-	sioFormatCard(&psx->sio.card[0]);
-	openCard(0, game->path);
-	openCard(1, game->path);
+	if (arcade) {
+		psx->pal = false;
+		psx->sio.card[0].present = psx->sio.card[1].present = false;
+		cardPath[0][0] = cardPath[1][0] = 0;
+	} else {
+		loadBios(psx->region);
+		sioFormatCard(&psx->sio.card[0]);
+		openCard(0, game->path);
+		openCard(1, game->path);
+	}
 	const char* tap = optionValue(environ_cb, "arq_psx_multitap");
 	psx->sio.tap[0].on = tap && (!strcmp(tap, "Port 1") || !strcmp(tap, "Both"));
 	psx->sio.tap[1].on = tap && (!strcmp(tap, "Port 2") || !strcmp(tap, "Both"));
@@ -1316,10 +1336,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 		memset(d->axes, 128, sizeof d->axes);
 	}
 	const char* ram = optionValue(environ_cb, "arq_psx_ram");
-	psxRam8(psx, ram && !strcmp(ram, "8 MB"));
+	if (!arcade) psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	// The software renderer upscaled (to 4x), with one drawing thread
 	const char* drawing = optionValue(environ_cb, "arq_psx_renderer");
-	if (!drawing || !strcmp(drawing, "Software")) {
+	if (!arcade && (!drawing || !strcmp(drawing, "Software"))) {
 		int scale = scaleOption();
 		psx->softScale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
 		if (psx->softScale > 1) psx->gpuWorkers = 1;
@@ -1328,7 +1348,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	giveMemoryMap();
 	psx->fastBoot = psx->disc && isOn("arq_psx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
-	const char* renderer = optionValue(environ_cb, "arq_psx_renderer");
+	const char* renderer = arcade ? NULL : optionValue(environ_cb, "arq_psx_renderer");  // (the GPU renderers draw a console's 1 MB of VRAM)
 	hw.context_type = RETRO_HW_CONTEXT_NONE;
 	// A frontend gives the core only the API its video driver uses (the app's Vulkan driver, by default,
 	// has no GL context for a core): the other GPU renderer then, before the software one, and either way
@@ -1363,6 +1383,7 @@ void retro_unload_game(void) {
 	// The frontend can destroy its hardware context after unloading the game, when
 	// psx is already NULL. Stop and join the renderer while its owner still exists.
 	gpuGlStop(psx);
+	if (psx->sys573) arcadeUnload(psx);
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);
@@ -1674,7 +1695,8 @@ static void padRumble(void) {
 void retro_run(void) {
 	input_poll_cb();
 	controlHotkeys();
-	for (unsigned port = 0; port < 8; port++) {
+	if (psx->sys573) arcadeInput(psx, input_state_cb);
+	for (unsigned port = 0; port < 8 && !psx->sys573; port++) {
 		struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;
 		d->buttons = readPad(port);
@@ -1716,7 +1738,8 @@ void retro_run(void) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: %s\n", message.msg);
 		libcryptShown = true;
 	}
-	cardFrame();
+	if (psx->sys573) arcadeFrame(psx, log_cb);
+	else cardFrame();
 	padRumble();
 	if (psx->gpuGl) {
 		if (scaleOption() > sizedScale) {

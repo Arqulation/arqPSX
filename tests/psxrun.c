@@ -365,6 +365,15 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "%s: %s\n", argv[1] + 7, problem);
 			return 1;
 		}
+		// PSXRUN_KEEP=path: starts with what path.nv and path.flash hold, and leaves there what has changed
+		if (getenv("PSXRUN_KEEP")) {
+			char kept[4096];
+			snprintf(kept, sizeof kept, "%s.nv", getenv("PSXRUN_KEEP"));
+			bool const settings = sys573LoadSettings(p, kept);
+			snprintf(kept, sizeof kept, "%s.flash", getenv("PSXRUN_KEEP"));
+			bool const flash = sys573LoadFlash(p, kept);
+			fprintf(stderr, "kept: settings %d flash %d\n", settings, flash);
+		}
 	} else if (!psxLoadBios(p, argv[1])) {
 		fprintf(stderr, "can't read the BIOS %s\n", argv[1]);
 		return 1;
@@ -796,6 +805,13 @@ int main(int argc, char** argv) {
 			        gpuTime.parts[GLR_TIME_SYNCS] / f, gpuTime.parts[GLR_TIME_WRITES] / f, gpuTime.parts[GLR_TIME_PICTURE] / f);
 		}
 		fprintf(stderr, "\n");
+	}
+	if (p->sys573 && getenv("PSXRUN_KEEP")) {
+		char kept[4096];
+		snprintf(kept, sizeof kept, "%s.nv", getenv("PSXRUN_KEEP"));
+		if (sys573SettingsDirty(p) && !sys573SaveSettings(p, kept)) perror(kept);
+		snprintf(kept, sizeof kept, "%s.flash", getenv("PSXRUN_KEEP"));
+		if (sys573FlashDirty(p) && !sys573SaveFlash(p, kept)) perror(kept);
 	}
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);

@@ -388,6 +388,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	cdromState(s);
 	mdecState(p, s);
 	cdromState2(s);
+	if (p->sys573) sys573State(p, s);
 }
 
 static size_t stateSizeOf(struct Psx* p, uint32_t version) {

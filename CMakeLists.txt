@@ -102,13 +102,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	target_link_libraries(psxrun rt)
 endif()
 
-add_library(arq_psx_libretro SHARED libretro/libretro.c)
+add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/arcade.c)
 target_link_libraries(arq_psx_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 # arq_psx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
 # achievements identifying the disc (built with arq_psx for each release)
-add_library(arq_psx_archives_libretro SHARED libretro/libretro.c)
+add_library(arq_psx_archives_libretro SHARED libretro/libretro.c libretro/arcade.c)
 target_compile_definitions(arq_psx_archives_libretro PRIVATE ARQ_PSX_ARCHIVES)
 target_link_libraries(arq_psx_archives_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})

@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "arcade/digital.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "arcade/cartridge.h"
 #include "audio/dr_mp3.h"
+#include "psx.h"
 
 // What the board does was read from MAME's notes on it.
 
-enum { RAM_SIZE = 0x2000000, SAMPLE = 768 };  // (768 CPU cycles to a sample at 44100 Hz)
+enum { MUSIC_SIZE = 0x2000000, SAMPLE = 768 };  // (768 CPU cycles to a sample at 44100 Hz)
 enum { INPUT = 0xE00, RING = 8192 };
 enum { CTRL_DECODE = 0x2000, CTRL_STREAM = 0x4000, CTRL_COUNT = 0x8000 };
 enum { STATE_WANTS = 0x1000, STATE_IDLE = 0x2000, STATE_PLAYING = 0x4000 };
@@ -119,7 +121,7 @@ static bool streaming(const struct Digital* d) {
 static void feed(struct Digital* d) {
 	if (!(d->control & CTRL_DECODE)) return;
 	while (d->held + 2 <= INPUT && streaming(d)) {
-		uint32_t const a = d->at & (RAM_SIZE - 2);
+		uint32_t const a = d->at & (MUSIC_SIZE - 2);
 		uint16_t const v = unscramble(d, (uint16_t) (d->ram[a] | d->ram[a + 1] << 8));
 		d->input[d->held++] = (uint8_t) (v >> 8);
 		d->input[d->held++] = (uint8_t) v;
@@ -305,7 +307,7 @@ uint16_t digitalRead(struct Digital* d, int64_t now, uint32_t a) {
 	case 0xAE: return streaming(d) ? 0x1000 : 0;
 	case 0xB4: {
 		uint16_t const v = (uint16_t) (d->ram[d->readAt] | d->ram[d->readAt + 1] << 8);
-		d->readAt = (d->readAt + 2) & (RAM_SIZE - 2);
+		d->readAt = (d->readAt + 2) & (MUSIC_SIZE - 2);
 		return v;
 	}
 	case 0xCA: return (uint16_t) (d->counterRead >> 16);
@@ -348,13 +350,13 @@ void digitalWrite(struct Digital* d, int64_t now, uint32_t a, uint16_t v) {
 		if ((v ^ d->control) & (CTRL_DECODE | CTRL_STREAM)) restart(d);
 		d->control = v;
 		break;
-	case 0xB0: case 0xB2: d->writeAt = half(d->writeAt, a == 0xB0, v) & (RAM_SIZE - 2); break;
+	case 0xB0: case 0xB2: d->writeAt = half(d->writeAt, a == 0xB0, v) & (MUSIC_SIZE - 2); break;
 	case 0xB4:
 		d->ram[d->writeAt] = (uint8_t) v;
 		d->ram[d->writeAt + 1] = (uint8_t) (v >> 8);
-		d->writeAt = (d->writeAt + 2) & (RAM_SIZE - 2);
+		d->writeAt = (d->writeAt + 2) & (MUSIC_SIZE - 2);
 		break;
-	case 0xB6: case 0xB8: d->readAt = half(d->readAt, a == 0xB6, v) & (RAM_SIZE - 2); break;
+	case 0xB6: case 0xB8: d->readAt = half(d->readAt, a == 0xB6, v) & (MUSIC_SIZE - 2); break;
 	case 0xCC: clearCounter(d, now); break;
 	case 0xE0: d->output[1] = (uint8_t) (v >> 12); break;
 	case 0xE2: d->output[0] = (uint8_t) (v >> 12); break;
@@ -369,6 +371,35 @@ void digitalWrite(struct Digital* d, int64_t now, uint32_t a, uint16_t v) {
 
 int digitalOutput(const struct Digital* d, int n) {
 	return d->output[n & 7];
+}
+
+// All of it, its 32 MB too
+void digitalState(struct Digital* d, struct SaveState* s, int64_t now) {
+	bool const simple = d->simple;
+	stateBytes(s, d->ram, MUSIC_SIZE);
+	stateBytes(s, &d->writeAt, sizeof *d - offsetof(struct Digital, writeAt));
+	if (!s->load || !s->data) return;
+	d->simple = simple;
+	STATE_BOOLS(&d->synced, &d->stuck, &d->playing, &d->muted, &d->bus.scl, &d->bus.sda, &d->bus.out);
+	d->writeAt &= MUSIC_SIZE - 2;
+	d->readAt &= MUSIC_SIZE - 2;
+	d->counterAt = stateClamp(d->counterAt, 0, now);
+	d->madeTo = stateClamp(d->madeTo, now > CPU_HZ ? now - CPU_HZ : 0, now);
+	ds2401Loaded(&d->id, now);
+	if (d->bus.bit > 8) d->bus.bit = 0;
+	d->held = d->held < 0 ? 0 : d->held > INPUT ? INPUT : d->held;
+	// (the decoder's own counts, which pick from its buffers; it starts over when they can't be)
+	if (d->decoder.reserv < 0 || d->decoder.reserv > (int) sizeof d->decoder.reserv_buf || d->decoder.free_format_bytes < 0 ||
+		d->decoder.free_format_bytes > INPUT) restart(d);
+	if (d->pcmFrames && (d->channels < 1 || d->channels > 2 || d->pcmFrames < 0 || d->pcmFrames > 1152 || d->pcmAt >= (uint32_t) d->pcmFrames || d->rate < 8000 || d->rate > 48000)) {
+		d->pcmFrames = 0;
+		d->pcmAt = 0;
+		d->channels = 2;
+		d->rate = 44100;
+	}
+	if (d->phase >= 44100) d->phase = 0;
+	for (int k = 0; k < 2; k++) if (d->gain[k] < 0 || d->gain[k] > 16384) d->gain[k] = 4096;
+	if (d->made - d->taken > RING) d->taken = d->made;
 }
 
 void digitalReset(struct Digital* d, int64_t now) {
@@ -391,7 +422,7 @@ void digitalReset(struct Digital* d, int64_t now) {
 struct Digital* digitalCreate(const uint8_t id[8], bool simpleScramble) {
 	struct Digital* d = calloc(1, sizeof *d);
 	if (!d) return NULL;
-	if (!(d->ram = calloc(1, RAM_SIZE))) {
+	if (!(d->ram = calloc(1, MUSIC_SIZE))) {
 		free(d);
 		return NULL;
 	}

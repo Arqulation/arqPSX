@@ -16,6 +16,8 @@ void digitalReset(struct Digital* d, int64_t now);
 // Its registers, `a` from 0 to 0xFE. The outputs (8 of 4 bits) are kept: digitalOutput gives one.
 uint16_t digitalRead(struct Digital* d, int64_t now, uint32_t a);
 void digitalWrite(struct Digital* d, int64_t now, uint32_t a, uint16_t v);
+struct SaveState;
+void digitalState(struct Digital* d, struct SaveState* s, int64_t now);
 int digitalOutput(const struct Digital* d, int n);
 // Adds n samples of its sound
 void digitalAudio(struct Digital* d, int64_t now, int16_t* samples, int n);

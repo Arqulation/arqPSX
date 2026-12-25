@@ -25,6 +25,7 @@ struct X76 {
 };
 void x76Load(struct X76* c, const uint8_t* dump, size_t size);
 void x76Reset(struct X76* c);
+void x76Loaded(struct X76* c);
 void x76Write(struct X76* c, bool sda, bool scl, bool cs, bool rst);
 bool x76Read(const struct X76* c);
 

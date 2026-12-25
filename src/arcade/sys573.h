@@ -16,14 +16,38 @@ bool sys573Start(struct Psx* p, char* problem, size_t size);
 void sys573Stop(struct Psx* p);
 void sys573Reset(struct Psx* p);
 
-// Player n's (0 or 1) lever and buttons held
+// Whether there's no game in the flash yet: it installs itself from its disc first
+bool sys573Blank(const struct Psx* p);
+
+// Player n's (0 to 3) lever and buttons held
 enum {
 	SYS573_LEFT = 1, SYS573_RIGHT = 2, SYS573_UP = 4, SYS573_DOWN = 8,
 	SYS573_BUTTON1 = 0x10, SYS573_BUTTON2 = 0x20, SYS573_BUTTON3 = 0x40, SYS573_START = 0x80,
 	SYS573_BUTTON4 = 0x100, SYS573_BUTTON5 = 0x200, SYS573_BUTTON6 = 0x800,
 	SYS573_COIN = 0x1000, SYS573_SERVICE = 0x2000, SYS573_TEST = 0x4000,
+	SYS573_BUTTON7 = 0x10000, SYS573_BUTTON8 = 0x20000, SYS573_BUTTON9 = 0x40000, SYS573_BUTTON10 = 0x80000,
+	SYS573_LEFT2 = 0x100000, SYS573_RIGHT2 = 0x200000, SYS573_UP2 = 0x400000, SYS573_DOWN2 = 0x800000,  // a second lever
 };
+// Its save state: all but what's in the flash and the cards, which is as a disc's or a hard disk's is
+struct SaveState;
+void sys573State(struct Psx* p, struct SaveState* s);
+// Its clock put to a time, in seconds since 1970, but for how far off the game has set it
+void sys573Clock(struct Psx* p, int64_t now);
+// What it keeps when it's off. The settings are the battery RAM, how far the clock is off and what the
+// cartridges hold; the flash is what's installed in it and in the cards. The dirty calls give 0 when
+// nothing has changed since it was last saved or loaded, else the cycles since the last change. False when a file can't be read or isn't this game's.
+int64_t sys573SettingsDirty(const struct Psx* p);
+bool sys573SaveSettings(struct Psx* p, const char* path);
+bool sys573LoadSettings(struct Psx* p, const char* path);
+int64_t sys573FlashDirty(const struct Psx* p);
+bool sys573SaveFlash(struct Psx* p, const char* path);
+bool sys573LoadFlash(struct Psx* p, const char* path);
 void sys573Input(struct Psx* p, int player, uint32_t held);
+// The fishing rod's reel turned by so much
+void sys573Reel(struct Psx* p, int moved);
+// Player n's (0 or 1) guitar's effect knob, at one of 4 places
+void sys573Knob(struct Psx* p, int player, int at);
+// A channel (0 to 3) of the converter the cabinet's wheels, pedals and sticks are on
 void sys573Analog(struct Psx* p, int channel, uint8_t value);
 
 // The expansion bus, 0x1F000000-0x1F7FFFFF: 16 bits wide, `a` even

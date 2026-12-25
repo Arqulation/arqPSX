@@ -28,6 +28,8 @@ struct Ds2401 {
 	bool zero;           // the bit it's giving is a 0
 };
 
+struct SaveState;
+void ds2401Loaded(struct Ds2401* d, int64_t now);
 void ds2401Reset(struct Ds2401* d);
 void ds2401Write(struct Ds2401* d, int64_t now, bool line);
 bool ds2401Read(const struct Ds2401* d, int64_t now);
@@ -43,6 +45,7 @@ struct Cartridge {
 };
 void cartridgeLoad(struct Cartridge* c, const uint8_t* lock, size_t lockSize, const uint8_t* id, size_t idSize);
 void cartridgeReset(struct Cartridge* c);
+void cartridgeState(struct Cartridge* c, struct SaveState* s, int64_t now);
 // Its lines from the security register, and the ZS01's data line, which is in the control register
 void cartridgeWrite(struct Cartridge* c, int64_t now, uint8_t lines, bool zs01Data);
 bool cartridgeData(const struct Cartridge* c);

@@ -45,6 +45,13 @@ void x76Reset(struct X76* c) {
 	c->count = 0;
 }
 
+// A state loaded: no phase fills the buffer past its end. (A read's count goes on, its place is taken round)
+void x76Loaded(struct X76* c) {
+	if (c->phase == PASSWORD || c->phase == WRITE) c->count &= 7;
+	if (c->phase == WRITE_PASSWORD) c->count &= 15;
+	c->bit = c->bit > 8 ? 0 : c->bit;
+}
+
 static void enter(struct X76* c, int phase) {
 	c->phase = (uint8_t) phase;
 	c->count = 0;

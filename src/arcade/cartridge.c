@@ -198,6 +198,14 @@ void ds2401Reset(struct Ds2401* d) {
 	d->fell = d->rose = 0;
 }
 
+void ds2401Loaded(struct Ds2401* d, int64_t now) {
+	STATE_BOOLS(&d->line, &d->zero);
+	d->fell = stateClamp(d->fell, 0, now);
+	d->rose = stateClamp(d->rose, 0, now);
+	d->bit &= 7;
+	if (d->phase != ID_IDLE) d->count &= 7;  // (8 once the number has gone)
+}
+
 // --- the cartridge
 
 void cartridgeLoad(struct Cartridge* c, const uint8_t* lock, size_t lockSize, const uint8_t* id, size_t idSize) {
@@ -244,4 +252,23 @@ bool cartridgeData(const struct Cartridge* c) {
 
 bool cartridgeId(const struct Cartridge* c, int64_t now) {
 	return c->hasId && ds2401Read(&c->id, now);
+}
+
+// Which chips are in it stays as it is
+void cartridgeState(struct Cartridge* c, struct SaveState* s, int64_t now) {
+	uint8_t const lock = c->lock;
+	bool const hasId = c->hasId, small = c->x76.small;
+	STATE(s, *c);
+	if (!s->load || !s->data) return;
+	c->lock = lock;
+	c->hasId = hasId;
+	struct X76* x = &c->x76;
+	x->small = small;
+	STATE_BOOLS(&x->cs, &x->rst, &x->scl, &x->sda, &x->out, &x->right);
+	x76Loaded(x);
+	struct Zs01* z = &c->zs01;
+	STATE_BOOLS(&z->cs, &z->rst, &z->scl, &z->sda, &z->out);
+	if (z->bit > 8) z->bit = 0;
+	if (z->count >= 12) z->count = 0;
+	ds2401Loaded(&c->id, now);
 }

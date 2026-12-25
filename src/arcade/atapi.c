@@ -3,8 +3,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "arcade/atapi.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "psx.h"
 
 // Written from the ATA/ATAPI-4 and MMC standards' command descriptions, with MAME read for what the games ask
 // of it. The times are guesses at a 16x drive, not measured.
@@ -59,12 +62,21 @@ void atapiReset(struct Atapi* d) {
 	d->audioStatus = AUDIO_NONE;
 }
 
+// Where the firmware names the drive, and what it calls itself while taking new firmware
+enum { NAME_AT = 0x3AB, NAME_SIZE = 28, FIRMWARE_HEADER = 32 };
+static const char downloadName[NAME_SIZE + 1] = "MATSHITA CD98Q4 DOWNLOADGS0N";
+
 void atapiInit(struct Atapi* d, struct Disc* disc) {
 	memset(d, 0, sizeof *d);
+	memcpy(d->firmware + NAME_AT, "MATSHITACD-ROM CR-589   GS0N", NAME_SIZE);  // (what the board's drives call themselves)
 	d->disc = disc;
 	d->audioHeld = -1;
 	if (disc) discToc(disc, &d->toc);
 	atapiReset(d);
+}
+
+static uint32_t get24(const uint8_t* b) {
+	return (uint32_t) b[0] << 16 | (uint32_t) b[1] << 8 | b[2];
 }
 
 static void later(struct Atapi* d, int64_t now, int next, int64_t time) {
@@ -223,14 +235,26 @@ static bool execute(struct Atapi* d, int64_t* time) {
 		d->reply[1] = 0x80;
 		d->reply[3] = 0x21;
 		d->reply[4] = 31;
-		memcpy(d->reply + 8, "MATSHITACD-ROM CR-589   GS0N", 28);  // (what the board's drives call themselves)
-		n = 36;
-		most = c[4];
+		memcpy(d->reply + 8, d->download ? (const uint8_t*) downloadName : d->firmware + NAME_AT, NAME_SIZE);
+		n = most = c[4];  // (the rest reads 0: some installers ask for 96 bytes and wait for them all)
 		break;
 	case 0x15: case 0x55:  // MODE SELECT
 		n = c[0] == 0x15 ? c[4] : get16(c + 7);
 		d->left = n < sizeof d->modeSelect ? n : sizeof d->modeSelect;
 		d->in = false;
+		return true;
+	case 0x3B: case 0xCC: {  // WRITE BUFFER, and the drive's own that lets firmware in or ends that
+		uint32_t const size = c[0] == 0x3B ? get24(c + 6) : get16(c + 7);
+		if (size > sizeof d->firmware + FIRMWARE_HEADER || (c[0] == 0xCC && size < NAME_SIZE)) return fail(d, 5, 0x24);
+		d->left = size;
+		d->in = false;
+		return true;
+	}
+	case 0x3C:  // READ BUFFER
+		if (get24(c + 3) + get24(c + 6) > sizeof d->firmware) return fail(d, 5, 0x24);
+		d->replyAt = get24(c + 3);
+		d->left = get24(c + 6);
+		d->in = true;
 		return true;
 	case 0x1A: n = modeSense(d, 4); most = c[4]; break;
 	case 0x5A: n = modeSense(d, 8); most = get16(c + 7); break;
@@ -341,7 +365,7 @@ static void data(struct Atapi* d) {
 				if (!(d->replyAt & 2047)) d->lba++;
 			}
 		} else {
-			memcpy(d->buffer, d->reply + d->replyAt, n);
+			memcpy(d->buffer, (d->packet[0] == 0x3C ? d->firmware : d->reply) + d->replyAt, n);
 			d->replyAt += n;
 		}
 		d->left -= n;
@@ -387,11 +411,24 @@ void atapiRun(struct Atapi* d, int64_t now) {
 
 // The buffer has all gone over
 static void emptied(struct Atapi* d, int64_t now) {
+	uint32_t const n = d->size;
 	d->at = d->size = 0;
 	if (d->reason == REASON_COMMAND) {
 		memcpy(d->packet, d->buffer, 12);
 		later(d, now, NEXT_EXECUTE, TIME_COMMAND);
-	} else if (!d->in) {  // (MODE SELECT's, the only one: its page follows a header of 4 or 8 bytes)
+	} else if (!d->in && d->packet[0] == 0x3B) {  // (32 bytes that aren't the firmware's come first)
+		uint32_t const start = get24(d->packet + 3);
+		for (uint32_t i = 0; i < n && i < d->left; i++, d->replyAt++) {
+			if (d->replyAt >= FIRMWARE_HEADER && start + d->replyAt - FIRMWARE_HEADER < sizeof d->firmware) d->firmware[start + d->replyAt - FIRMWARE_HEADER] = d->buffer[i];
+		}
+		d->changed = true;
+		d->left -= n < d->left ? n : d->left;
+		later(d, now, d->left ? NEXT_DATA : NEXT_DONE, TIME_COMMAND);
+	} else if (!d->in && d->packet[0] == 0xCC) {
+		if (!memcmp(d->buffer, downloadName, NAME_SIZE)) d->download = false;
+		else if (!memcmp(d->buffer, d->firmware + NAME_AT, NAME_SIZE)) d->download = true;
+		later(d, now, NEXT_DONE, TIME_COMMAND);
+	} else if (!d->in) {  // (MODE SELECT's: its page follows a header of 4 or 8 bytes)
 		uint32_t const header = d->packet[0] == 0x15 ? 4 : 8;
 		if (d->left > header) memmove(d->modeSelect, d->buffer + header, d->left - header);
 		later(d, now, NEXT_DONE, TIME_COMMAND);
@@ -523,4 +560,29 @@ void atapiAudio(struct Atapi* d, int16_t* samples, int n) {
 			}
 		}
 	}
+}
+
+// All but the disc in it. What's loaded is brought into range (see psx.h)
+void atapiState(struct Atapi* d, struct SaveState* s, int64_t now) {
+	stateBytes(s, d->firmware, sizeof *d - offsetof(struct Atapi, firmware));
+	if (!s->load || !s->data) return;
+	STATE_BOOLS(&d->download, &d->irq, &d->in, &d->playing, &d->paused);
+	if (d->due) stateCycle(&d->due, now, CPU_HZ * 60LL);
+	if (d->size > sizeof d->buffer) d->size = sizeof d->buffer;
+	if (d->at + 2 > sizeof d->buffer) d->at = 0;
+	int32_t const end = (int32_t) d->toc.tracks[100].lba;
+	// (a command's reply other than sectors is within its buffer, and what it sends within its page's)
+	if (d->packet[0] == 0x3C || d->packet[0] == 0x3B) {
+		uint32_t const size = sizeof d->firmware + (d->packet[0] == 0x3B ? FIRMWARE_HEADER : 0);
+		if (d->replyAt > size || d->left > size - d->replyAt) d->replyAt = d->left = 0;
+	} else if (!isRead(d) || !d->disc) {
+		if (d->left > sizeof d->modeSelect && !d->in) d->left = 0;
+		if (d->replyAt > sizeof d->reply || d->left > sizeof d->reply - d->replyAt) d->replyAt = d->left = 0;
+	} else if (d->lba < 0 || d->lba > end || d->left / 2048 > (uint32_t) (end - d->lba)) {
+		d->lba = 0;
+		d->left = d->replyAt = 0;
+	}
+	if (!d->disc || d->audioAt < 0 || d->audioAt >= end) d->playing = false;
+	if (d->audioEnd > end) d->audioEnd = end;
+	if (d->audioSample >= 588) d->audioSample = 0;
 }
