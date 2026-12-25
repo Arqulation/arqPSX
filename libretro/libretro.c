@@ -262,11 +262,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"frontend's where its EGL allows (Draw on the GPU Only needs it). Off: it draws in the frontend's own context, on "
 		"the emulation's thread, for a frontend whose shared contexts misbehave.",
 		NULL, "system_performance", OFF_ON, "On" },
-	{ "arq_psx_late_picture", "Picture a Frame Late", NULL,
-		"Software renderer: shows each picture a frame late, so it's drawn while the next frame runs, for a frame more "
-		"input lag. Upscaled: nearly twice the time to draw it. Always: at 1x too, the emulation not waiting for the "
-		"drawing at each frame's end. Interlaced pictures and run-ahead show without the delay.",
-		NULL, "system_performance", { { "Off", NULL }, { "Upscaled", NULL }, { "Always", NULL }, { NULL, NULL } }, "Upscaled" },
+	{ "arq_psx_late_picture", "One Frame Late", NULL,
+		"Faster when drawing is what slows the game down, for one frame more input lag: each picture is drawn while the "
+		"next frame runs. Software renderer only; interlaced pictures and run-ahead show without the delay.",
+		NULL, "system_performance", { { "Off", NULL }, { "Upscaled", "Above 1x" }, { "Always", NULL }, { NULL, NULL } }, "Upscaled" },
 
 	{ "arq_psx_renderer", "Renderer", NULL,
 		"Software matches the console. OpenGL and Vulkan draw on the GPU, with higher resolutions and the "
@@ -413,7 +412,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 // under their names, and RetroArch as entries of their own.
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "Accuracy, the region and BIOS, the CPU and the console's memory." },
-	{ "system_performance", "System: Performance", "Frame skipping, the renderers' threads, and the picture a frame late." },
+	{ "system_performance", "System: Performance", "Frame skipping, the renderers' threads, and showing the picture one frame late." },
 	{ "video", "Video", "The renderer, the resolution, and the picture's shape, edges and colors." },
 	{ "video_enhancements", "Video: Enhancements", "Filtering, dithering and anti-aliasing (OpenGL and Vulkan)." },
 	{ "video_pgxp", "Video: PGXP", "Precise 3D (OpenGL and Vulkan)." },

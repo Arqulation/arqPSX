@@ -8,7 +8,7 @@ Exact (Mednafen's). The CPU runs in an interpreter or, on x86-64 and AArch64, a 
 picture comes from the software renderer, at up to 4 times the resolution, or from the GPU renderer,
 on Vulkan or OpenGL, at up to 8 times. Upscaled, they draw the picture only; the emulation's VRAM stays
 the software renderer's, at the console's resolution. The software renderer upscaled can show each
-picture a frame late, drawing it while the next frame runs.
+picture one frame late (One Frame Late), drawing it while the next frame runs.
 
 ## What comes from where
 
