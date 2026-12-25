@@ -15,6 +15,7 @@ struct Atapi {
 	bool changed;       // its firmware has been written
 	uint8_t firmware[65536];  // as READ and WRITE BUFFER see it: only the drive's name in it is known, until a game updates it
 	bool download;      // takes new firmware
+	bool swapped;       // a disc has gone in since the last command
 	uint8_t status, error, feature, reason, sector, head, control;
 	uint16_t bytes;     // the byte count registers
 	bool irq;           // its interrupt line
@@ -39,6 +40,8 @@ struct Atapi {
 };
 
 void atapiInit(struct Atapi* d, struct Disc* disc);
+// Another disc, or none, in the drive, which tells the program so
+void atapiDisc(struct Atapi* d, struct Disc* disc);
 void atapiReset(struct Atapi* d);
 uint16_t atapiRead(struct Atapi* d, int64_t now, int port, bool controlBlock);
 void atapiWrite(struct Atapi* d, int64_t now, int port, bool controlBlock, uint16_t v);

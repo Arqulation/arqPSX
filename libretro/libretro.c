@@ -9,6 +9,8 @@
 #include "libretro.h"
 #include "options.h"
 #include "arcade.h"
+#include "arcade/sets.h"
+#include "arcade/sys573.h"
 #include "psx.h"
 #include "stick.h"
 #include "disc.h"
@@ -171,6 +173,11 @@ static void preload(void) {
 
 // Disc control: the discs of an .m3u, swapped with the tray open.
 static bool setEject(bool eject) {
+	if (psx && psx->sys573) {
+		if (!sys573Disc(psx, eject ? -1 : (int) discIndex)) return false;
+		trayOpen = eject;
+		return true;
+	}
 	trayOpen = eject;
 	if (!psx) return true;
 	if (eject) {
@@ -189,6 +196,7 @@ static bool getEject(void) {
 }
 
 static unsigned getImageIndex(void) {
+	if (psx && psx->sys573 && !trayOpen && sys573DiscAt(psx) >= 0) return (unsigned) sys573DiscAt(psx);
 	return discIndex;
 }
 
@@ -1283,7 +1291,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		arcadeControls(environ_cb);
 		rotation();
-		discs = 0;
+		discs = arcGame.discCount;
+		discIndex = discs ? (unsigned) sys573DiscAt(psx) : 0;
 	} else if (hasExtension(game->path, ".exe")) {
 		FILE* f = arqFopen(game->path, "rb");
 		if (!f) return false;
@@ -1318,8 +1327,13 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	if (arcade) {
 		psx->pal = false;
-		psx->sio.card[0].present = psx->sio.card[1].present = false;
 		cardPath[0][0] = cardPath[1][0] = 0;
+		psx->sio.card[0].present = psx->sio.card[1].present = sys573Cards(psx);
+		if (sys573Cards(psx)) {
+			sioFormatCard(&psx->sio.card[0]);
+			openCard(0, game->path);
+			openCard(1, game->path);
+		}
 	} else {
 		loadBios(psx->region);
 		sioFormatCard(&psx->sio.card[0]);
@@ -1740,7 +1754,7 @@ void retro_run(void) {
 		libcryptShown = true;
 	}
 	if (psx->sys573) arcadeFrame(psx, log_cb);
-	else cardFrame();
+	cardFrame();
 	padRumble();
 	if (psx->gpuGl) {
 		if (scaleOption() > sizedScale) {

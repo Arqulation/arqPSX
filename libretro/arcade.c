@@ -54,7 +54,7 @@ bool arcadeLoad(struct Psx* p, const char* path, retro_environment_t environment
 		sys573LoadFlash(p, flashPath);
 	}
 	sys573Clock(p, localTime());
-	if (sys573Blank(p) && *arcGame.disc) {
+	if (sys573Blank(p) && arcGame.discCount) {
 		snprintf(text, size, "First start: the game installs itself from its disc, which takes a few minutes. Press the test switch (R3) when it asks, and Restart when it says to turn the power off");
 	}
 	return true;

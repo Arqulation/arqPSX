@@ -6,6 +6,7 @@
 #include "arcade/atapi.h"
 #include "arcade/cartridge.h"
 #include "arcade/digital.h"
+#include "arcade/reader.h"
 #include "arcade/sets.h"
 #include "inplace.h"
 #include "psx.h"
@@ -164,6 +165,10 @@ struct Sys573 {
 	uint32_t held[4];
 	uint16_t reelAt, reelZero;  // the fishing rod's reel: a 12-bit count, and where it was last zeroed
 	bool hasReel;
+	bool solo;              // the dance cabinet for one: player 2's Start is wired low, by which its games know it
+	struct Reader* reader;  // the players' memory cards' (NULL: none)
+	int8_t discAt;          // in arcGame.discs, -1 for none
+	bool discChosen;        // the player has changed it, so it's no longer done for them
 	bool hasPads;           // the boxing game's 6 punch pads, on a converter in the cartridge
 	struct Adc padAdc;
 	int32_t padOut[6];      // how far motors have pushed each out, in cycles of PAD_TIME
@@ -296,8 +301,8 @@ static void padsMove(struct Psx* p, struct Sys573* s) {
 
 static uint32_t in1(struct Psx* p, struct Sys573* s) {
 	// (DIP 4 is on, it starts from flash, but for the installation cartridge, which goes with it off. The bits not
-	// wired to anything known read 0, as in MAME's notes; so do the JVS port's, 19 to 21, with nothing there. Empty PC card
-	// slots, 26 and 27, read 1)
+	// wired to anything known read 0, as in MAME's notes; so do the JVS port's, 19 to 21, with nothing there: 19 is whether
+	// what's on it has no address yet, 20 whether a reply waits. Empty PC card slots, 26 and 27, read 1)
 	uint32_t v = 0x1F001007;
 	if (s->cartridge != s->cartridges) v |= 8;
 	for (int i = 0; i < 2; i++) if (s->card[i]) v &= ~(0x04000000u << i);
@@ -307,11 +312,13 @@ static uint32_t in1(struct Psx* p, struct Sys573* s) {
 	if (cartridgeData(s->cartridge)) v |= 0x40000;
 	if (cartridgeId(s->cartridge, p->cycles)) v |= 0x4000;
 	if (s->hasPads) v |= (s->padAdc.out ? 0x100u : 0) | (adcBusy(&s->padAdc) ? 0x200u : 0);
+	if (s->reader) v |= (readerAddressed(s->reader) ? 0 : 0x80000u) | (readerReady(s->reader) ? 0x100000u : 0);
 	return v ^ pressed(s, PORT_IN1);
 }
 
 static uint32_t in2(struct Sys573* s) {
 	uint32_t v = ~pressed(s, PORT_IN2);
+	if (s->solo) v &= ~0x80u;
 	for (int i = 0; i < 2; i++) if (s->knobMask[i]) v = (v & ~s->knobMask[i]) | (s->knobMask[i] & (s->knob[i] * 0x101u));
 	if (s->hasStage) v &= 0xFFFF0000 | stageLines(&s->stage[0]) << 8 | stageLines(&s->stage[1]);
 	return v;
@@ -373,7 +380,7 @@ static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 	switch (a & ~3u) {
 	case 0x1F400000: return 0xFFFF;
 	case 0x1F400004: return (uint16_t) (in1(p, s) >> high);
-	case 0x1F400008: return high ? 0 : (uint16_t) in2(s);
+	case 0x1F400008: return !high ? (uint16_t) in2(s) : s->reader ? readerRead(s->reader) : 0;
 	case 0x1F40000C: return (uint16_t) (in3(s) >> high);
 	}
 	if ((a & ~0x4000Fu) == 0x1F480000) {
@@ -448,6 +455,8 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		if (s->hasStage && ((a & 0xFE) == 0xE0 || (a & 0xFE) == 0xE4)) stageWrite(&s->stage[a >> 2 & 1], v & 0x1000, v & 0x2000);
 	} else if (s->hasStage && (a == 0x1F640080 || a == 0x1F640088)) {  // (its other bits and 90, 98 are lamps)
 		stageWrite(&s->stage[a >> 3 & 1], v & 0x20, v & 4);
+	} else if (s->reader && a == 0x1F680000) {
+		readerWrite(s->reader, v);
 	} else if (a == 0x1F6A0000) {
 		s->security = (uint16_t) ((s->security & ~mask) | (v & mask));
 		cartridgeLines(p, s);
@@ -494,10 +503,22 @@ void sys573Analog(struct Psx* p, int channel, uint8_t value) {
 }
 
 // The cartridge for what's next: the installation's, when there is one, until the game is in the flash
+// (and its disc, when it installs from one and runs with another)
+static bool putDisc(struct Sys573* s, int n) {
+	struct Disc* d = n < 0 ? NULL : discOpen(arcGame.discs[n]);
+	if (n >= 0 && !d) return false;
+	struct Disc* old = s->drive.disc;
+	atapiDisc(&s->drive, d);
+	if (old) discClose(old);
+	s->discAt = (int8_t) n;
+	return true;
+}
 static void fitCartridge(struct Sys573* s) {
 	bool blank = true;
 	for (int i = 0; i < 0x1000 && blank; i++) blank = s->flash[0].data[i] == 0xFF && s->flash[1].data[i] == 0xFF;
 	s->cartridge = &s->cartridges[blank && s->cartridges[1].lock != LOCK_NONE];
+	int const disc = blank ? 0 : arcGame.discCount - 1;
+	if (arcGame.discCount > 1 && !s->discChosen && disc != s->discAt && putDisc(s, disc)) s->drive.swapped = false;
 }
 
 void sys573Reset(struct Psx* p) {
@@ -511,6 +532,7 @@ void sys573Reset(struct Psx* p) {
 	cartridgeReset(s->cartridge);
 	memset(s->stage, 0, sizeof s->stage);
 	if (s->digital) digitalReset(s->digital, p->cycles);
+	if (s->reader) readerReset(s->reader);
 	for (int i = 0; i < 8; i++) {
 		s->flash[i].step = s->flash[i].mode = 0;
 		s->flash[i].erase = false;
@@ -529,19 +551,21 @@ static const struct {
 	const char* name;
 	bool digital, stage;
 	uint8_t cards[2];
+	bool reader;
 } machines[] = {
-	{ "ddr3m", 1, 1, { 0, 32 } }, { "ddr3mp", 1, 1, { 0, 32 } }, { "ddrusa", 1, 1, { 0, 0 } },
-	{ "ddr5m", 1, 1, { 0, 32 } }, { "dsfdct", 1, 1, { 0, 32 } }, { "dsfdr", 1, 1, { 0, 0 } },
-	{ "dsem", 1, 1, { 0, 0 } }, { "dsem2", 1, 1, { 0, 32 } }, { "ddrsolo", 1, 0, { 0, 0 } },
-	{ "ddrsbm", 1, 0, { 0, 0 } }, { "ddrs2k", 1, 0, { 0, 0 } }, { "ddr4ms", 1, 0, { 0, 32 } },
-	{ "drmn2m", 1, 0, { 0, 0 } }, { "drmn4m", 1, 0, { 0, 0 } }, { "drmn9m", 1, 0, { 0, 0 } },
-	{ "drmn10m", 1, 0, { 0, 0 } }, { "gtrfrk3m", 1, 0, { 16, 0 } }, { "gtrfrk5m", 1, 0, { 32, 0 } },
-	{ "gtrfrk7m", 1, 0, { 32, 0 } }, { "gtfrk10m", 1, 0, { 32, 0 } }, { "gtfrk11m", 1, 0, { 32, 0 } },
-	{ "dmx", 1, 0, { 0, 0 } }, { "mamboagg", 1, 0, { 0, 0 } }, { "mamboagga", 1, 0, { 0, 0 } },
-	{ "gchgchmp", 0, 0, { 16, 0 } }, { "ddr2ml", 0, 0, { 16, 0 } }, { "ddrbocd", 0, 0, { 16, 0 } },
-	{ "gtrfrk2m", 0, 0, { 32, 0 } }, { "gtrfrk2ml", 0, 0, { 32, 0 } }, { "pnchmn", 0, 0, { 32, 0 } },
-	{ "animechmp", 0, 0, { 32, 0 } }, { "gbbchmp", 0, 0, { 32, 0 } }, { "pnchmn2", 0, 0, { 32, 64 } },
-	{ "dsfdcta", 0, 0, { 0, 32 } }, { "gunmania", 0, 0, { 0, 32 } },
+	{ "ddr3m", 1, 1, { 0, 32 }, 1 }, { "ddr3mp", 1, 1, { 0, 32 }, 1 }, { "ddrusa", 1, 1, { 0, 0 }, 0 },
+	{ "ddr5m", 1, 1, { 0, 32 }, 1 }, { "dsfdct", 1, 1, { 0, 32 }, 0 }, { "dsfdr", 1, 1, { 0, 0 }, 0 },
+	{ "dsem", 1, 1, { 0, 0 }, 0 }, { "dsem2", 1, 1, { 0, 32 }, 0 }, { "ddrsolo", 1, 0, { 0, 0 }, 0 },
+	{ "ddrsbm", 1, 0, { 0, 0 }, 0 }, { "ddrs2k", 1, 0, { 0, 0 }, 0 }, { "ddr4ms", 1, 0, { 0, 32 }, 1 },
+	{ "drmn2m", 1, 0, { 0, 0 }, 0 }, { "drmn4m", 1, 0, { 0, 0 }, 0 }, { "drmn9m", 1, 0, { 0, 0 }, 0 },
+	{ "drmn10m", 1, 0, { 0, 0 }, 0 }, { "gtrfrk3m", 1, 0, { 16, 0 }, 1 }, { "gtrfrk5m", 1, 0, { 32, 0 }, 0 },
+	{ "gtrfrk7m", 1, 0, { 32, 0 }, 0 }, { "gtfrk10m", 1, 0, { 32, 0 }, 0 }, { "gtfrk11m", 1, 0, { 32, 0 }, 0 },
+	{ "dmx", 1, 0, { 0, 0 }, 0 }, { "mamboagg", 1, 0, { 0, 0 }, 0 }, { "mamboagga", 1, 0, { 0, 0 }, 0 },
+	{ "gchgchmp", 0, 0, { 16, 0 }, 0 }, { "ddr2ml", 0, 0, { 16, 0 }, 1 }, { "ddrbocd", 0, 0, { 16, 0 }, 0 },
+	{ "gtrfrk2m", 0, 0, { 32, 0 }, 0 }, { "gtrfrk2ml", 0, 0, { 32, 0 }, 1 }, { "pnchmn", 0, 0, { 32, 0 }, 0 },
+	{ "animechmp", 0, 0, { 32, 0 }, 0 }, { "gbbchmp", 0, 0, { 32, 0 }, 0 }, { "pnchmn2", 0, 0, { 32, 64 }, 0 },
+	{ "ddr2mc2", 0, 0, { 0, 0 }, 1 },
+	{ "dsfdcta", 0, 0, { 0, 32 }, 0 }, { "gunmania", 0, 0, { 0, 32 }, 0 },
 };
 
 // A card of so many MB, with what the set has of it
@@ -593,14 +617,15 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 		const struct ArcMemory* id = arcMemory(i ? "cassette:install:id" : "cassette:game:id");
 		cartridgeLoad(&s->cartridges[i], lock ? lock->data : NULL, lock ? lock->size : 0, id ? id->data : NULL, id ? id->size : 0);
 	}
-	fitCartridge(s);
 	struct Disc* disc = NULL;
-	if (*arcGame.disc && !(disc = discOpen(arcGame.disc))) {
+	if (arcGame.discCount && !(disc = discOpen(arcGame.discs[0]))) {
 		sys573Stop(p);
 		snprintf(problem, size, "its disc image can't be read");
 		return false;
 	}
 	atapiInit(&s->drive, disc);
+	s->discAt = disc ? 0 : -1;
+	fitCartridge(s);
 	spuSetBoard(p);
 	s->clockBase = 978307200;  // 2001: the frontend sets the real time
 	s->clockAt = p->cycles;
@@ -608,6 +633,7 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	for (int i = 0; i < 4; i++) s->adc.in[i] = 0x80;
 	wire(s);
 	s->hasStage = !strcmp(arcGame.set->init, "ddr");
+	s->solo = !strcmp(arcGame.set->machine, "ddrs2k") || !strcmp(arcGame.set->machine, "ddr4ms") || !strcmp(arcGame.set->machine, "ddrsbm");
 	for (size_t i = 0; i < sizeof machines / sizeof *machines; i++) {
 		if (strcmp(arcGame.set->machine, machines[i].name)) continue;
 		bool made = true;
@@ -619,6 +645,7 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 			free(number);
 			made = made && s->digital;
 		}
+		if (machines[i].reader) made = made && (s->reader = readerCreate(p->sio.card));
 		if (!made) {
 			sys573Stop(p);
 			snprintf(problem, size, "not enough memory");
@@ -643,9 +670,23 @@ void sys573Stop(struct Psx* p) {
 		free(p->sys573->card[k]);
 	}
 	digitalFree(p->sys573->digital);
+	readerFree(p->sys573->reader);
 	if (p->sys573->drive.disc) discClose(p->sys573->drive.disc);
 	free(p->sys573);
 	p->sys573 = NULL;
+}
+
+bool sys573Cards(const struct Psx* p) {
+	return p->sys573->reader;
+}
+
+bool sys573Disc(struct Psx* p, int n) {
+	if (n >= arcGame.discCount) return false;
+	p->sys573->discChosen = true;
+	return putDisc(p->sys573, n);
+}
+int sys573DiscAt(const struct Psx* p) {
+	return p->sys573->discAt;
 }
 
 void sys573Clock(struct Psx* p, int64_t now) {
@@ -675,6 +716,9 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->driveIrq);
 	uint8_t slot = b->cartridge != b->cartridges;
 	STATE(s, slot);
+	int8_t disc = b->discAt;
+	STATE(s, disc);
+	if (s->load && s->data && disc != b->discAt && disc >= -1 && disc < arcGame.discCount) putDisc(b, disc);
 	for (int k = -1; k < 2; k++) {
 		struct Flash* f = k < 0 ? b->flash : b->card[k];
 		for (int i = 0; i < (k < 0 ? 8 : b->cardChips[k]); i++) {
@@ -687,6 +731,7 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	for (int i = 0; i < 2; i++) cartridgeState(&b->cartridges[i], s, p->cycles);
 	atapiState(&b->drive, s, p->cycles);
 	if (b->digital) digitalState(b->digital, s, p->cycles);
+	if (b->reader) readerState(b->reader, s);
 	if (!s->load || !s->data) return;
 	b->cartridge = &b->cartridges[slot && b->cartridges[1].lock != LOCK_NONE];
 	STATE_BOOLS(&b->adc.cs, &b->adc.clock, &b->adc.di, &b->adc.out, &b->h8Clock, &b->stage[0].clock, &b->stage[1].clock, &b->driveIrq);

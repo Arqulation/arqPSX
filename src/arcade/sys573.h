@@ -16,6 +16,12 @@ bool sys573Start(struct Psx* p, char* problem, size_t size);
 void sys573Stop(struct Psx* p);
 void sys573Reset(struct Psx* p);
 
+// Puts one of arcGame's discs in the drive, -1 for none. Until that's done it has the one that installs the game while
+// the flash is blank, and from the next start on the one it runs with.
+bool sys573Disc(struct Psx* p, int n);
+int sys573DiscAt(const struct Psx* p);
+// Whether it reads players' PlayStation memory cards, which are then the console's two
+bool sys573Cards(const struct Psx* p);
 // Whether there's no game in the flash yet: it installs itself from its disc first
 bool sys573Blank(const struct Psx* p);
 

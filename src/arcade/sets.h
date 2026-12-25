@@ -134,7 +134,7 @@ struct ArcMemory {
 	uint8_t tag;
 };
 
-enum { ARC_MEMORIES = 48 };
+enum { ARC_MEMORIES = 48, ARC_DISCS = 3 };
 
 struct ArcGame {
 	const struct ArcSet* set;
@@ -143,7 +143,9 @@ struct ArcGame {
 	int renamed;    // files found by their name whose checksum isn't the listed one
 	int badDumps;
 	unsigned bios;  // the system BIOS loaded
-	char disc[4096];  // the path of its disc image, "" for none
+	// Its disc images' paths, in the order they're used: those that install it, then the one it runs with
+	char discs[ARC_DISCS][4096];
+	int discCount;
 };
 
 extern struct ArcGame arcGame;

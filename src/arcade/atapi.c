@@ -79,6 +79,17 @@ static uint32_t get24(const uint8_t* b) {
 	return (uint32_t) b[0] << 16 | (uint32_t) b[1] << 8 | b[2];
 }
 
+void atapiDisc(struct Atapi* d, struct Disc* disc) {
+	d->disc = disc;
+	memset(&d->toc, 0, sizeof d->toc);
+	if (disc) discToc(disc, &d->toc);
+	d->audioHeld = -1;
+	d->playing = d->paused = false;
+	d->audioStatus = AUDIO_NONE;
+	d->swapped = disc;
+	if (d->packet[0] == 0x28 || d->packet[0] == 0xA8) d->left = 0;  // (a read under way ends)
+}
+
 static void later(struct Atapi* d, int64_t now, int next, int64_t time) {
 	d->status = (uint8_t) ((d->status | BUSY) & ~DRQ);
 	d->next = (uint8_t) next;
@@ -215,6 +226,10 @@ static bool execute(struct Atapi* d, int64_t* time) {
 	bool const needsDisc = c[0] == 0x00 || c[0] == 0x25 || c[0] == 0x28 || c[0] == 0xA8 || (c[0] >= 0x42 && c[0] <= 0x48 && c[0] != 0x46) || c[0] == 0xA5 || c[0] == 0xBE;
 	if (c[0] != 0x03) d->key = d->asc = d->ascq = 0;
 	if (needsDisc && !d->disc) return fail(d, 2, 0x3A);
+	if (d->swapped && c[0] != 0x03 && c[0] != 0x12) {
+		d->swapped = false;
+		return fail(d, 6, 0x28);
+	}
 	memset(d->reply, 0, sizeof d->reply);
 	uint32_t n = 0, most = 0;
 	switch (c[0]) {
@@ -358,7 +373,8 @@ static void data(struct Atapi* d) {
 			for (uint32_t i = 0; i < n;) {
 				uint8_t raw[2352 + 96];
 				uint32_t const from = d->replyAt & 2047, part = n - i < 2048 - from ? n - i : 2048 - from;
-				discReadRaw(d->disc, d->lba, raw);
+				if (d->disc) discReadRaw(d->disc, d->lba, raw);
+				else memset(raw, 0, sizeof raw);
 				memcpy(d->buffer + i, raw + (raw[15] == 2 ? 24 : 16) + from, part);
 				i += part;
 				d->replyAt += part;
@@ -566,7 +582,7 @@ void atapiAudio(struct Atapi* d, int16_t* samples, int n) {
 void atapiState(struct Atapi* d, struct SaveState* s, int64_t now) {
 	stateBytes(s, d->firmware, sizeof *d - offsetof(struct Atapi, firmware));
 	if (!s->load || !s->data) return;
-	STATE_BOOLS(&d->download, &d->irq, &d->in, &d->playing, &d->paused);
+	STATE_BOOLS(&d->download, &d->swapped, &d->irq, &d->in, &d->playing, &d->paused);
 	if (d->due) stateCycle(&d->due, now, CPU_HZ * 60LL);
 	if (d->size > sizeof d->buffer) d->size = sizeof d->buffer;
 	if (d->at + 2 > sizeof d->buffer) d->at = 0;

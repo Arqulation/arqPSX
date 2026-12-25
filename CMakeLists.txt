@@ -63,6 +63,7 @@ add_library(arq_psx STATIC
 	src/arcade/atapi.c
 	src/arcade/cartridge.c
 	src/arcade/digital.c
+	src/arcade/reader.c
 	src/arcade/sets.c
 	src/arcade/sys573.c
 	src/arcade/x76.c

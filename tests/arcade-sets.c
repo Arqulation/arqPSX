@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
 			failed++;
 			continue;
 		}
-		printf("  bios %u, disc %s%s%s\n", arcGame.bios, *arcGame.disc ? arcGame.disc : "(none)", *problem ? "; " : "", problem);
+		printf("  bios %u, disc %s%s%s\n", arcGame.bios, arcGame.discCount ? arcGame.discs[arcGame.discCount - 1] : "(none)", *problem ? "; " : "", problem);
 		for (int m = 0; m < arcGame.memories; m++) {
 			uint32_t sum = 0;
 			for (uint32_t i = 0; i < arcGame.memory[m].size; i++) sum = sum * 31 + arcGame.memory[m].data[i];
