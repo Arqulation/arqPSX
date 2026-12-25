@@ -32,6 +32,8 @@ jobs:
     with:
       cores: arq_psx arq_psx_archives
       app: true
+      # clang 19: the same pictures and sound as GCC 10, and faster code on both machines
+      compiler: clang
       force: ${{ inputs.force || false }}
       publish: ${{ github.event_name == 'schedule' || inputs.publish }}
     secrets:
