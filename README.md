@@ -51,6 +51,13 @@ switch when it asks, and Restart when it says to turn the power off. The install
 settings are kept in the save folder (`<set>.flash`, `<set>.nv`). A few games ask for the test switch
 once more after installing.
 
+Some games install from one disc and run from another. The next one goes in by itself at the Restart after
+installing, and RetroArch's Disc Control menu changes discs too. On cabinets with a memory card reader, its two
+slots are the core's two memory cards.
+
+Not emulated: the unit that links drum and guitar cabinets (the games that insist on it stop at their
+start-up check), and the gun game's gun.
+
 Coin is Select, the test switch is R3 and Service is L3; the cabinet's own controls are on the
 D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The picture is always the
 software renderer's, at the board's own resolution.
