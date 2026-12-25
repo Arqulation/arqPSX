@@ -1,0 +1,518 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "arcade/atapi.h"
+
+#include <string.h>
+
+// Written from the ATA/ATAPI-4 and MMC standards' command descriptions, with MAME read for what the games ask
+// of it. The times are guesses at a 16x drive, not measured.
+
+enum { ERR = 1, DRQ = 8, SEEK_DONE = 0x10, READY = 0x40, BUSY = 0x80 };
+enum { REASON_COMMAND = 1, REASON_IN = 2 };
+enum { TIME_COMMAND = 4000, TIME_SECTOR = 28224, TIME_SEEK = 200000 };
+enum { NEXT_NONE, NEXT_PACKET, NEXT_EXECUTE, NEXT_DATA, NEXT_DONE };
+enum { AUDIO_PLAYING = 0x11, AUDIO_PAUSED = 0x12, AUDIO_ENDED = 0x13, AUDIO_NONE = 0x15 };
+
+static void be16(uint8_t* p, unsigned v) {
+	p[0] = (uint8_t) (v >> 8);
+	p[1] = (uint8_t) v;
+}
+static void be32(uint8_t* p, uint32_t v) {
+	be16(p, v >> 16);
+	be16(p + 2, v & 0xFFFF);
+}
+static uint32_t get16(const uint8_t* p) {
+	return (uint32_t) p[0] << 8 | p[1];
+}
+static uint32_t get32(const uint8_t* p) {
+	return get16(p) << 16 | get16(p + 2);
+}
+static void msf(uint8_t* p, int32_t lba) {
+	lba += 150;
+	p[0] = (uint8_t) (lba / 75 / 60);
+	p[1] = (uint8_t) (lba / 75 % 60);
+	p[2] = (uint8_t) (lba % 75);
+}
+static int32_t fromMsf(const uint8_t* p) {
+	return (p[0] * 60 + p[1]) * 75 + p[2] - 150;
+}
+
+static void signature(struct Atapi* d) {
+	d->reason = d->sector = 1;
+	d->bytes = 0xEB14;
+	d->head = 0;
+}
+
+void atapiReset(struct Atapi* d) {
+	signature(d);
+	d->status = 0;
+	d->error = 1;
+	d->feature = d->control = 0;
+	d->irq = false;
+	d->due = 0;
+	d->next = NEXT_NONE;
+	d->at = d->size = d->left = d->replyAt = 0;
+	d->key = d->asc = d->ascq = 0;
+	d->playing = d->paused = false;
+	d->audioStatus = AUDIO_NONE;
+}
+
+void atapiInit(struct Atapi* d, struct Disc* disc) {
+	memset(d, 0, sizeof *d);
+	d->disc = disc;
+	d->audioHeld = -1;
+	if (disc) discToc(disc, &d->toc);
+	atapiReset(d);
+}
+
+static void later(struct Atapi* d, int64_t now, int next, int64_t time) {
+	d->status = (uint8_t) ((d->status | BUSY) & ~DRQ);
+	d->next = (uint8_t) next;
+	d->due = now + time;
+}
+
+static bool fail(struct Atapi* d, int key, int asc) {
+	d->key = (uint8_t) key;
+	d->asc = (uint8_t) asc;
+	d->ascq = 0;
+	return false;
+}
+
+// The track (1 up) a sector is in
+static int trackAt(const struct Atapi* d, int32_t lba) {
+	int t = d->toc.first_track;
+	for (int i = d->toc.first_track; i <= d->toc.last_track; i++) if (d->toc.tracks[i].valid && (int32_t) d->toc.tracks[i].lba <= lba) t = i;
+	return t;
+}
+static bool isData(const struct Atapi* d, int track) {
+	return d->toc.tracks[track].control & 4;
+}
+
+static bool play(struct Atapi* d, int32_t from, int32_t to) {
+	if (from < 0) from = 0;
+	if (isData(d, trackAt(d, from))) return fail(d, 5, 0x64);
+	d->audioAt = from;
+	d->audioEnd = to;
+	d->audioSample = 0;
+	d->playing = to > from;
+	d->paused = false;
+	d->audioStatus = d->playing ? AUDIO_PLAYING : AUDIO_ENDED;
+	return true;
+}
+
+static uint32_t toc(struct Atapi* d) {
+	uint8_t* r = d->reply;
+	bool const time = d->packet[1] & 2;
+	int const format = d->packet[2] & 15 ? d->packet[2] & 15 : d->packet[9] >> 6;
+	uint32_t n = 4;
+	r[2] = d->toc.first_track;
+	r[3] = d->toc.last_track;
+	if (format == 0) {
+		int const from = d->packet[6];
+		for (int t = d->toc.first_track; t <= d->toc.last_track + 1; t++) {
+			bool const out = t > d->toc.last_track;
+			if (!out && t < from) continue;
+			const struct TocTrack* k = &d->toc.tracks[out ? 100 : t];
+			r[n + 1] = 0x10 | (out ? d->toc.tracks[d->toc.last_track].control : k->control);
+			r[n + 2] = out ? 0xAA : (uint8_t) t;
+			if (time) msf(&r[n + 5], (int32_t) k->lba);
+			else be32(&r[n + 4], k->lba);
+			n += 8;
+		}
+	} else if (format == 1) {
+		const struct TocTrack* k = &d->toc.tracks[d->toc.first_track];
+		r[2] = r[3] = 1;
+		r[5] = 0x10 | k->control;
+		r[6] = d->toc.first_track;
+		if (time) msf(&r[9], (int32_t) k->lba);
+		else be32(&r[8], k->lba);
+		n = 12;
+	}
+	be16(r, n - 2);
+	return n;
+}
+
+static uint32_t subChannel(struct Atapi* d) {
+	uint8_t* r = d->reply;
+	bool const time = d->packet[1] & 2;
+	r[1] = d->audioStatus;
+	if (d->audioStatus == AUDIO_ENDED) d->audioStatus = AUDIO_NONE;  // (told once)
+	if (!(d->packet[2] & 0x40)) return 4;
+	int const format = d->packet[3];
+	if (format != 1) {  // the catalogue number or a track's ISRC: none
+		be16(r + 2, 20);
+		r[4] = (uint8_t) format;
+		return 24;
+	}
+	int32_t const lba = d->playing ? d->audioAt : d->lba;
+	int const t = trackAt(d, lba);
+	int32_t const in = lba - (int32_t) d->toc.tracks[t].lba;
+	be16(r + 2, 12);
+	r[4] = 1;
+	r[5] = 0x10 | d->toc.tracks[t].control;
+	r[6] = (uint8_t) t;
+	r[7] = 1;
+	if (time) {
+		msf(&r[9], lba);
+		msf(&r[13], in - 150);
+	} else {
+		be32(&r[8], (uint32_t) lba);
+		be32(&r[12], (uint32_t) in);
+	}
+	return 16;
+}
+
+static uint32_t modeSense(struct Atapi* d, uint32_t header) {
+	uint8_t* r = d->reply;
+	int const page = d->packet[2] & 0x3F;
+	uint32_t n = header;
+	if (page == 0x01 || page == 0x3F) {  // error recovery
+		r[n] = 0x01;
+		r[n + 1] = 6;
+		n += 8;
+	}
+	if (page == 0x0E || page == 0x3F) {  // how the sound is played
+		static const uint8_t audio[16] = { 0x0E, 14, 4, 0, 0, 0, 0, 75, 1, 255, 2, 255 };
+		memcpy(r + n, d->modeSelect[0] == 0x0E ? d->modeSelect : audio, 16);
+		n += 16;
+	}
+	if (page == 0x2A || page == 0x3F) {  // what the drive can do
+		r[n] = 0x2A;
+		r[n + 1] = 18;
+		r[n + 4] = 0x71;  // plays sound, reads Mode 2 and several sessions
+		r[n + 5] = 0x03;
+		r[n + 6] = 0x29;
+		be16(r + n + 8, 16 * 176);
+		be16(r + n + 10, 256);
+		be16(r + n + 12, 128);
+		be16(r + n + 14, 16 * 176);
+		n += 20;
+	}
+	if (header == 8) be16(r, n - 2);
+	else r[0] = (uint8_t) (n - 1);
+	r[header == 8 ? 2 : 1] = 0x01;  // a 120 mm data disc
+	return n;
+}
+
+// Runs the packet: false when it fails, with the sense set. Its reply's size goes in d->left.
+static bool execute(struct Atapi* d, int64_t* time) {
+	const uint8_t* c = d->packet;
+	int32_t const end = (int32_t) d->toc.tracks[100].lba;
+	bool const needsDisc = c[0] == 0x00 || c[0] == 0x25 || c[0] == 0x28 || c[0] == 0xA8 || (c[0] >= 0x42 && c[0] <= 0x48 && c[0] != 0x46) || c[0] == 0xA5 || c[0] == 0xBE;
+	if (c[0] != 0x03) d->key = d->asc = d->ascq = 0;
+	if (needsDisc && !d->disc) return fail(d, 2, 0x3A);
+	memset(d->reply, 0, sizeof d->reply);
+	uint32_t n = 0, most = 0;
+	switch (c[0]) {
+	case 0x00: break;  // TEST UNIT READY
+	case 0x03:  // REQUEST SENSE
+		d->reply[0] = 0x70;
+		d->reply[2] = d->key;
+		d->reply[7] = 10;
+		d->reply[12] = d->asc;
+		d->reply[13] = d->ascq;
+		if (!d->key && d->audioStatus != AUDIO_NONE) d->reply[13] = d->audioStatus;
+		d->key = d->asc = d->ascq = 0;
+		n = 18;
+		most = c[4];
+		break;
+	case 0x12:  // INQUIRY
+		d->reply[0] = 5;
+		d->reply[1] = 0x80;
+		d->reply[3] = 0x21;
+		d->reply[4] = 31;
+		memcpy(d->reply + 8, "MATSHITACD-ROM CR-589   GS0N", 28);  // (what the board's drives call themselves)
+		n = 36;
+		most = c[4];
+		break;
+	case 0x15: case 0x55:  // MODE SELECT
+		n = c[0] == 0x15 ? c[4] : get16(c + 7);
+		d->left = n < sizeof d->modeSelect ? n : sizeof d->modeSelect;
+		d->in = false;
+		return true;
+	case 0x1A: n = modeSense(d, 4); most = c[4]; break;
+	case 0x5A: n = modeSense(d, 8); most = get16(c + 7); break;
+	case 0x1B: d->playing = false; d->audioStatus = AUDIO_NONE; break;  // START STOP UNIT
+	case 0x1E: break;  // PREVENT ALLOW MEDIUM REMOVAL
+	case 0x25:  // READ CAPACITY
+		be32(d->reply, (uint32_t) end - 1);
+		be32(d->reply + 4, 2048);
+		n = most = 8;
+		break;
+	case 0x28: case 0xA8: {  // READ
+		uint32_t const from = get32(c + 2), count = c[0] == 0x28 ? get16(c + 7) : get32(c + 6);
+		if (from >= (uint32_t) end || count > (uint32_t) end - from) return fail(d, 5, 0x21);
+		d->playing = false;
+		d->audioStatus = AUDIO_NONE;
+		if ((int32_t) from != d->lba) *time += TIME_SEEK;
+		d->lba = (int32_t) from;
+		d->left = count * 2048;
+		d->in = true;
+		return true;
+	}
+	case 0x2B:  // SEEK
+		d->playing = false;
+		d->lba = (int32_t) get32(c + 2);
+		break;
+	case 0x42: n = subChannel(d); most = get16(c + 7); break;
+	case 0x43: n = toc(d); most = get16(c + 7); break;
+	case 0x45: case 0xA5: {  // PLAY AUDIO
+		int32_t from = (int32_t) get32(c + 2);
+		int32_t const count = c[0] == 0x45 ? (int32_t) get16(c + 7) : (int32_t) (get32(c + 6) & 0xFFFFFF);
+		if (from == -1) from = d->audioAt;
+		if (!count) break;
+		if (from < 0 || from >= end) return fail(d, 5, 0x21);
+		if (!play(d, from, from + count)) return false;
+		break;
+	}
+	case 0x47: {  // PLAY AUDIO MSF
+		int32_t const from = c[3] == 0xFF && c[4] == 0xFF && c[5] == 0xFF ? d->audioAt : fromMsf(c + 3), to = fromMsf(c + 6);
+		if (from > to) return fail(d, 5, 0x24);
+		if (from == to) {
+			d->playing = false;
+			d->audioStatus = AUDIO_NONE;
+		} else if (!play(d, from, to)) {
+			return false;
+		}
+		break;
+	}
+	case 0x48: {  // PLAY AUDIO TRACK INDEX
+		int const from = c[4], to = c[7] > d->toc.last_track ? d->toc.last_track : c[7];
+		if (from > to || from < d->toc.first_track) return fail(d, 5, 0x24);
+		if (!play(d, (int32_t) d->toc.tracks[from].lba, (int32_t) d->toc.tracks[to == d->toc.last_track ? 100 : to + 1].lba)) return false;
+		break;
+	}
+	case 0x4B:  // PAUSE RESUME
+		if (d->playing) {
+			d->paused = !(c[8] & 1);
+			d->audioStatus = d->paused ? AUDIO_PAUSED : AUDIO_PLAYING;
+		}
+		break;
+	case 0x4E:  // STOP PLAY
+		d->playing = false;
+		d->audioStatus = AUDIO_NONE;
+		break;
+	case 0xBB: break;  // SET CD SPEED
+	default: return fail(d, 5, 0x20);
+	}
+	d->left = n < most ? n : most;
+	d->replyAt = 0;
+	d->in = true;
+	return true;
+}
+
+static bool isRead(const struct Atapi* d) {
+	return d->packet[0] == 0x28 || d->packet[0] == 0xA8;
+}
+
+static void done(struct Atapi* d, bool good) {
+	d->status = (uint8_t) (READY | SEEK_DONE | (good ? 0 : ERR));
+	d->error = good ? 0 : (uint8_t) (d->key << 4);
+	d->reason = REASON_COMMAND | REASON_IN;
+	d->left = d->size = d->at = 0;
+	d->irq = true;
+}
+
+// How much of what's left goes over at once: up to the count the program gave, whole sectors when it can
+static uint32_t burst(const struct Atapi* d) {
+	uint32_t limit = d->bytes && d->bytes != 0xFFFF ? d->bytes : 0xFFFE;
+	if (limit >= d->left) return d->left;
+	if (isRead(d) && limit >= 2048) return limit & ~2047u;
+	return limit & ~1u;
+}
+
+static void data(struct Atapi* d) {
+	uint32_t const n = burst(d);
+	d->at = 0;
+	d->size = n;
+	if (d->in) {
+		if (isRead(d)) {
+			// (a burst smaller than a sector goes on where the last left it)
+			for (uint32_t i = 0; i < n;) {
+				uint8_t raw[2352 + 96];
+				uint32_t const from = d->replyAt & 2047, part = n - i < 2048 - from ? n - i : 2048 - from;
+				discReadRaw(d->disc, d->lba, raw);
+				memcpy(d->buffer + i, raw + (raw[15] == 2 ? 24 : 16) + from, part);
+				i += part;
+				d->replyAt += part;
+				if (!(d->replyAt & 2047)) d->lba++;
+			}
+		} else {
+			memcpy(d->buffer, d->reply + d->replyAt, n);
+			d->replyAt += n;
+		}
+		d->left -= n;
+	}
+	d->bytes = (uint16_t) n;
+	d->status = READY | SEEK_DONE | DRQ;
+	d->reason = d->in ? REASON_IN : 0;
+	d->irq = true;
+}
+
+void atapiRun(struct Atapi* d, int64_t now) {
+	if (!d->due || now < d->due) return;
+	int const next = d->next;
+	d->due = 0;
+	d->next = NEXT_NONE;
+	switch (next) {
+	case NEXT_PACKET:
+		d->status = READY | SEEK_DONE | DRQ;
+		d->reason = REASON_COMMAND;
+		d->at = 0;
+		d->size = 12;
+		d->in = false;
+		break;
+	case NEXT_EXECUTE: {
+		int64_t time = 0;
+		d->left = d->replyAt = 0;
+		d->in = true;
+		if (!execute(d, &time)) done(d, false);
+		else if (!d->left) done(d, true);
+		else if (isRead(d)) later(d, now, NEXT_DATA, time + (int64_t) (burst(d) + 2047) / 2048 * TIME_SECTOR);
+		else data(d);
+		break;
+	}
+	case NEXT_DATA: data(d); break;
+	case NEXT_DONE: done(d, true); break;
+	}
+}
+
+// The buffer has all gone over
+static void emptied(struct Atapi* d, int64_t now) {
+	d->at = d->size = 0;
+	if (d->reason == REASON_COMMAND) {
+		memcpy(d->packet, d->buffer, 12);
+		later(d, now, NEXT_EXECUTE, TIME_COMMAND);
+	} else if (!d->in) {  // (MODE SELECT's, the only one: its page follows a header of 4 or 8 bytes)
+		uint32_t const header = d->packet[0] == 0x15 ? 4 : 8;
+		if (d->left > header) memmove(d->modeSelect, d->buffer + header, d->left - header);
+		later(d, now, NEXT_DONE, TIME_COMMAND);
+	} else if (d->left) {
+		later(d, now, NEXT_DATA, isRead(d) ? (int64_t) (burst(d) + 2047) / 2048 * TIME_SECTOR : TIME_COMMAND);
+	} else {
+		later(d, now, NEXT_DONE, TIME_COMMAND);
+	}
+}
+
+bool atapiHasData(const struct Atapi* d) {
+	return (d->status & DRQ) && d->in;
+}
+
+static void identify(struct Atapi* d) {
+	static const char model[] = "MATSHITA CR-589                         ", firmware[] = "GS0N    ";
+	memset(d->buffer, 0, 512);
+	d->buffer[0] = 0x80;  // removable, 12 byte packets
+	d->buffer[1] = 0x85;  // a CD-ROM drive
+	for (int i = 0; i < 40; i++) d->buffer[54 + (i ^ 1)] = (uint8_t) model[i];
+	for (int i = 0; i < 8; i++) d->buffer[46 + (i ^ 1)] = (uint8_t) firmware[i];
+	d->buffer[99] = 0x03;  // LBA and DMA
+	d->at = 0;
+	d->size = 512;
+	d->left = 0;
+	d->bytes = 512;
+	d->in = true;
+	d->error = 0;
+	d->reason = REASON_IN;
+	d->status = READY | SEEK_DONE | DRQ;
+	d->irq = true;
+}
+
+static void command(struct Atapi* d, int64_t now, uint8_t v) {
+	d->irq = false;
+	if ((d->head & 0x10) && v != 0x90) return;  // (there's no second drive)
+	switch (v) {
+	case 0x08: atapiReset(d); break;
+	case 0xA0: later(d, now, NEXT_PACKET, 200); break;
+	case 0xA1: identify(d); break;
+	case 0x90:  // the drives' self test
+		signature(d);
+		d->error = 1;
+		d->status = 0;
+		d->irq = true;
+		break;
+	case 0xEF: case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE5:  // features and power: nothing to do
+		d->status = READY | SEEK_DONE;
+		d->error = 0;
+		if (v == 0xE5) d->reason = 0xFF;
+		d->irq = true;
+		break;
+	default:  // (EC, IDENTIFY DEVICE, among them: it fails with the signature that says what this is)
+		if (v == 0xEC) signature(d);
+		d->status = READY | ERR;
+		d->error = 4;
+		d->irq = true;
+	}
+}
+
+uint16_t atapiRead(struct Atapi* d, int64_t now, int port, bool controlBlock) {
+	atapiRun(d, now);
+	bool const none = d->head & 0x10;
+	if (controlBlock) return port == 6 && !none ? d->status : 0;
+	switch (port) {
+	case 0: {
+		if (!atapiHasData(d) || none) return 0;
+		uint16_t v = d->buffer[d->at];
+		if (d->at + 1 < d->size) v |= (uint16_t) (d->buffer[d->at + 1] << 8);
+		d->at += 2;
+		if (d->at >= d->size) emptied(d, now);
+		return v;
+	}
+	case 1: return none ? 0 : d->error;
+	case 2: return d->reason;
+	case 3: return d->sector;
+	case 4: return d->bytes & 0xFF;
+	case 5: return d->bytes >> 8;
+	case 6: return d->head;
+	}
+	if (none) return 0;
+	d->irq = false;
+	return d->status;
+}
+
+void atapiWrite(struct Atapi* d, int64_t now, int port, bool controlBlock, uint16_t v) {
+	atapiRun(d, now);
+	if (controlBlock) {
+		if (port != 6) return;
+		if ((d->control & 4) && !(v & 4)) atapiReset(d);  // (its reset bit let go)
+		d->control = (uint8_t) v;
+		return;
+	}
+	switch (port) {
+	case 0:
+		if (!(d->status & DRQ) || d->in) return;
+		d->buffer[d->at] = (uint8_t) v;
+		d->buffer[d->at + 1] = (uint8_t) (v >> 8);
+		d->at += 2;
+		if (d->at >= d->size) emptied(d, now);
+		return;
+	case 1: d->feature = (uint8_t) v; return;
+	case 2: d->reason = (uint8_t) v; return;
+	case 3: d->sector = (uint8_t) v; return;
+	case 4: d->bytes = (uint16_t) ((d->bytes & 0xFF00) | (v & 0xFF)); return;
+	case 5: d->bytes = (uint16_t) ((d->bytes & 0xFF) | (v & 0xFF) << 8); return;
+	case 6: d->head = (uint8_t) v; return;
+	}
+	command(d, now, (uint8_t) v);
+}
+
+void atapiAudio(struct Atapi* d, int16_t* samples, int n) {
+	for (int i = 0; i < n && d->playing && !d->paused; i++) {
+		if (d->audioHeld != d->audioAt) {
+			discReadRaw(d->disc, d->audioAt, d->audio);
+			d->audioHeld = d->audioAt;
+		}
+		const uint8_t* s = d->audio + d->audioSample * 4;
+		for (int k = 0; k < 2; k++) {
+			int const v = samples[i * 2 + k] + (((int16_t) (s[k * 2] | s[k * 2 + 1] << 8)) * 3 >> 2);
+			samples[i * 2 + k] = (int16_t) (v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+		}
+		if (++d->audioSample == 588) {
+			d->audioSample = 0;
+			if (++d->audioAt >= d->audioEnd) {
+				d->playing = false;
+				d->audioStatus = AUDIO_ENDED;
+			}
+		}
+	}
+}

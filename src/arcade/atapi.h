@@ -1,0 +1,47 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARC_ATAPI_H
+#define ARC_ATAPI_H
+#include <stdbool.h>
+#include <stdint.h>
+#include "disc.h"
+
+// An ATAPI CD-ROM drive, the only one on its cable. Its owner gives the time in CPU cycles.
+struct Atapi {
+	struct Disc* disc;
+	struct Toc toc;
+	uint8_t status, error, feature, reason, sector, head, control;
+	uint16_t bytes;     // the byte count registers
+	bool irq;           // its interrupt line
+	int64_t due;        // when it's done with what it's at (0: nothing)
+	uint8_t next;       // what it does then
+	bool in;            // the data it holds goes to the computer
+	uint32_t at, size;  // of the data in the buffer
+	uint32_t left;      // bytes of the command's reply still to come after it
+	uint32_t replyAt;
+	uint8_t packet[12];
+	uint8_t key, asc, ascq;       // the last command's sense
+	int32_t lba;                  // a read's next sector
+	int32_t audioAt, audioEnd;    // the sound playing, sectors
+	uint32_t audioSample;         // samples into audioAt
+	bool playing, paused;
+	uint8_t audioStatus;          // as READ SUB-CHANNEL gives it
+	uint8_t modeSelect[256];
+	uint8_t reply[2048];          // a command's reply other than sectors
+	uint8_t buffer[65536];
+	uint8_t audio[2352 + 96];
+	int32_t audioHeld;            // the sector in audio
+};
+
+void atapiInit(struct Atapi* d, struct Disc* disc);
+void atapiReset(struct Atapi* d);
+uint16_t atapiRead(struct Atapi* d, int64_t now, int port, bool controlBlock);
+void atapiWrite(struct Atapi* d, int64_t now, int port, bool controlBlock, uint16_t v);
+// Whether it has data to give, and its next 16 bits
+bool atapiHasData(const struct Atapi* d);
+void atapiRun(struct Atapi* d, int64_t now);
+// Adds n samples of the sound it's playing, left and right
+void atapiAudio(struct Atapi* d, int16_t* samples, int n);
+
+#endif

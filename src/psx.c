@@ -178,6 +178,7 @@ void psxEvents(struct Psx* p) {
 			psxSchedule(p, p->lightpenAt);
 		}
 	}
+	if (p->sys573) sys573Run(p);
 	gpuRun(p);
 	dmaRun(p);
 	// (the timers count the time between in one step, unless timer 1 follows the vblank, which

@@ -29,5 +29,12 @@ void sys573Analog(struct Psx* p, int channel, uint8_t value);
 // The expansion bus, 0x1F000000-0x1F7FFFFF: 16 bits wide, `a` even
 uint16_t sys573Read(struct Psx* p, uint32_t a);
 void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask);
+// The CD-ROM drive: what's due by now, and the DMA channel's words it has ready
+void sys573Run(struct Psx* p);
+void sys573DmaPump(struct Psx* p);
+// Whether there's a security cartridge in the slot
+bool sys573Cartridge(const struct Psx* p);
+// Adds the drive's sound to n samples
+void sys573Audio(struct Psx* p, int16_t* samples, int n);
 
 #endif

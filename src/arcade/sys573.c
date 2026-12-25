@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "arcade/sys573.h"
 
+#include "arcade/atapi.h"
 #include "arcade/sets.h"
+#include "arcade/x76.h"
 #include "psx.h"
 
 #include <stdio.h>
@@ -118,6 +120,10 @@ struct Sys573 {
 	uint32_t h8Size, h8At;
 	bool h8Clock;
 	uint32_t held[2];
+	struct Atapi drive;
+	bool driveIrq;
+	struct X76 lock;     // the security cartridge's chip
+	bool hasLock;
 	bool log;
 };
 
@@ -166,12 +172,13 @@ static void nvramWrite(struct Psx* p, struct Sys573* s, uint32_t a, uint8_t v) {
 
 static uint32_t in1(struct Sys573* s) {
 	// (DIP 4 is on: it starts from flash. The bits not wired to anything known read 0, as in MAME's notes; so do
-	// the cartridge's, 8, 9, 14 and 18, and the JVS port's, 19 to 21, with nothing there. Empty PC card slots, 26
+	// the cartridge's, 8, 9 and 14, and the JVS port's, 19 to 21, with nothing there. Empty PC card slots, 26
 	// and 27, read 1)
 	uint32_t v = 0x1F001007;
 	if (s->h8) v |= (uint32_t) (s->h8[s->h8At] & 15) << 4;
 	if (s->adc.out) v |= 0x10000;
 	if (adcBusy(&s->adc)) v |= 0x20000;
+	if (s->hasLock && x76Read(&s->lock)) v |= 0x40000;
 	if (s->held[0] & SYS573_COIN) v &= ~0x01000000u;
 	if (s->held[1] & SYS573_COIN) v &= ~0x02000000u;
 	if ((s->held[0] | s->held[1]) & SYS573_SERVICE) v &= ~0x10000000u;
@@ -186,6 +193,29 @@ static uint32_t in3(struct Sys573* s) {
 	uint32_t v = (s->held[0] & 0xB00) | (s->held[1] & 0xB00) << 16;
 	if ((s->held[0] | s->held[1]) & SYS573_TEST) v |= 0x400;
 	return ~v;
+}
+
+// The drive's interrupt is the CPU's 10, and it's next to be run when it's done with what it's at
+static void driveMoved(struct Psx* p, struct Sys573* s) {
+	bool const irq = s->drive.irq && !(s->drive.control & 2);
+	if (irq && !s->driveIrq) psxIrq(p, IRQ_LIGHTPEN);
+	s->driveIrq = irq;
+	if (s->drive.due) psxSchedule(p, s->drive.due);
+}
+
+void sys573Run(struct Psx* p) {
+	struct Sys573* s = p->sys573;
+	atapiRun(&s->drive, p->cycles);
+	driveMoved(p, s);
+	sys573DmaPump(p);
+}
+
+bool sys573Cartridge(const struct Psx* p) {
+	return p->sys573->hasLock;
+}
+
+void sys573Audio(struct Psx* p, int16_t* samples, int n) {
+	atapiAudio(&p->sys573->drive, samples, n);
 }
 
 static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
@@ -205,7 +235,11 @@ static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 	case 0x1F400008: return high ? 0 : (uint16_t) in2(s);
 	case 0x1F40000C: return (uint16_t) (in3(s) >> high);
 	}
-	if (a >= 0x1F480000 && a < 0x1F4C0010) return 0;  // no drive yet: nothing busy, nothing ready
+	if ((a & ~0x4000Fu) == 0x1F480000) {
+		uint16_t const v = atapiRead(&s->drive, p->cycles, a >> 1 & 7, a & 0x40000);
+		driveMoved(p, s);
+		return v;
+	}
 	if (a == 0x1F500000) return s->control;
 	if (a >= 0x1F620000 && a < 0x1F624000) {
 		uint32_t const o = (a & 0x3FFF) >> 1;
@@ -239,14 +273,45 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		bool const clock = v & 0x100;
 		if (clock && !s->h8Clock && s->h8At + 1 < s->h8Size) s->h8At++;
 		s->h8Clock = clock;
+	} else if ((a & ~0x4000Fu) == 0x1F480000) {
+		atapiWrite(&s->drive, p->cycles, a >> 1 & 7, a & 0x40000, v);
+		driveMoved(p, s);
+	} else if (a == 0x1F560000) {
+		if (!(v & 1)) atapiReset(&s->drive);
+		driveMoved(p, s);
 	} else if (a == 0x1F500000) {
 		s->control = (uint16_t) ((s->control & ~mask) | (v & mask));
 	} else if (a >= 0x1F620000 && a < 0x1F624000) {
 		if (mask & 0xFF) nvramWrite(p, s, (a & 0x3FFF) >> 1, (uint8_t) v);
 	} else if (a == 0x1F6A0000) {
 		s->security = (uint16_t) ((s->security & ~mask) | (v & mask));
+		if (s->hasLock) x76Write(&s->lock, s->security & 1, s->security & 2, s->security & 4, s->security & 8);
 	}
 	// (0x1F5C0000 the watchdog, 0x1F600000 the lamps)
+}
+
+// The words the drive has ready, for a transfer waiting on them. The bus takes about 40 cycles for each.
+void sys573DmaPump(struct Psx* p) {
+	struct Sys573* s = p->sys573;
+	struct Dma* d = &p->dma;
+	uint32_t moved = 0;
+	while (d->remaining[5] && atapiHasData(&s->drive)) {
+		uint32_t v = atapiRead(&s->drive, p->cycles, 0, false);
+		v |= (uint32_t) atapiRead(&s->drive, p->cycles, 0, false) << 16;
+		dmaBoardWrite(p, d->cursor[5], v);
+		d->cursor[5] += d->chcr[5] & 2 ? -4 : 4;
+		d->remaining[5]--;
+		moved++;
+	}
+	if (!moved) return;
+	int64_t const took = (int64_t) moved * 40;
+	if (s->drive.due) s->drive.due += took;  // (it goes on once its data is out)
+	if (!d->remaining[5]) {
+		if (d->chcr[5] & 0x600) d->madr[5] = d->cursor[5] & 0xFFFFFF;
+		d->doneAt[5] = p->cycles + took;
+		psxSchedule(p, d->doneAt[5]);
+	}
+	driveMoved(p, s);
 }
 
 void sys573Input(struct Psx* p, int player, uint32_t held) {
@@ -262,6 +327,9 @@ void sys573Reset(struct Psx* p) {
 	s->control = s->security = 0;
 	s->h8At = 0;
 	s->h8Clock = false;
+	atapiReset(&s->drive);
+	s->driveIrq = false;
+	x76Reset(&s->lock);
 	for (int i = 0; i < 8; i++) {
 		s->flash[i].step = s->flash[i].mode = 0;
 		s->flash[i].erase = false;
@@ -296,6 +364,19 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 		s->h8 = h8->data;
 		s->h8Size = h8->size;
 	}
+	const struct ArcMemory* lock = arcMemory("cassette:game:eeprom");
+	if (lock && lock->size == X76F041_SIZE) {
+		x76Load(&s->lock, lock->data, lock->size);
+		s->hasLock = true;
+	}
+	struct Disc* disc = NULL;
+	if (*arcGame.disc && !(disc = discOpen(arcGame.disc))) {
+		sys573Stop(p);
+		snprintf(problem, size, "its disc image can't be read");
+		return false;
+	}
+	atapiInit(&s->drive, disc);
+	spuSetBoard(p);
 	s->clockBase = 978307200;  // 2001: the frontend sets the real time
 	s->clockAt = p->cycles;
 	s->adc.out = s->adc.cs = true;
@@ -310,7 +391,9 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 
 void sys573Stop(struct Psx* p) {
 	if (!p->sys573) return;
+	spuSetBoard(NULL);
 	for (int i = 0; i < 8; i++) free(p->sys573->flash[i].data);
+	if (p->sys573->drive.disc) discClose(p->sys573->drive.disc);
 	free(p->sys573);
 	p->sys573 = NULL;
 }

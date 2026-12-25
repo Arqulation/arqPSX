@@ -440,6 +440,7 @@ void busWrite16(struct Psx* p, uint32_t address, uint32_t value);
 void busWrite8(struct Psx* p, uint32_t address, uint32_t value);
 
 // dma.c
+void dmaBoardWrite(struct Psx* p, uint32_t address, uint32_t v);  // a word an arcade board puts in RAM
 uint32_t dmaRead(struct Psx* p, uint32_t address);
 void dmaWrite(struct Psx* p, uint32_t address, uint32_t value);
 void dmaRun(struct Psx* p);
@@ -526,6 +527,7 @@ void spuRun(struct Psx* p);
 void SPU_Power(void);
 int32_t SPU_UpdateFromCDC(int32_t clocks);
 bool spuIrqArmed(void);
+void spuSetBoard(struct Psx* p);  // the arcade board whose drive's sound is added, or NULL
 int spuSamples(int16_t* out);
 void spuState(struct SaveState* s);
 void spuSettle(bool load);

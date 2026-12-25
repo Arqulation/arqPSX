@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include <string.h>
 #include "psx.h"
+#include "arcade/sys573.h"
 
 // SIO0: the controller and memory card port, a byte at a time. The pad's and the card's answers and
 // acknowledge delays follow Mednafen's frontio.cpp, gamepad.cpp and memcard.cpp
@@ -813,7 +814,7 @@ uint32_t sioRead(struct Psx* p, uint32_t address, int size) {
 	if (address >= 0x1F801050) {
 		// SIO1 (the serial port) has nothing on it: its registers just keep what's written, until a reset.
 		switch (address & 0xE) {
-		case 0x4: return 5;
+		case 0x4: return p->sys573 && sys573Cartridge(p) ? 0x85 : 5;  // (a security cartridge holds its DSR line)
 		case 0x8: return p->sio.sio1[0] >> (address & 1) * 8;
 		case 0xA: return p->sio.sio1[1] >> (address & 1) * 8;
 		case 0xE: return p->sio.sio1[2] >> (address & 1) * 8;

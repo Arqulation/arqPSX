@@ -60,8 +60,10 @@ add_library(arq_psx STATIC
 	src/spu.c
 	src/timers.c
 	src/arcade/archive.c
+	src/arcade/atapi.c
 	src/arcade/sets.c
 	src/arcade/sys573.c
+	src/arcade/x76.c
 )
 target_include_directories(arq_psx PUBLIC src)
 # The arcade boards' sets (src/arcade): their zips and 7z read with miniz and the LZMA SDK's 7z decoder

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "psx.h"
+#include "arcade/sys573.h"
 
 // The seven DMA channels: 0 MDEC in, 1 MDEC out, 2 GPU, 3 CD-ROM, 4 SPU, 5 expansion, 6 ordering
 // table clear. A transfer runs whole when it starts and holds the CPU for its words.
@@ -35,6 +36,10 @@ static void ramWrite(struct Psx* p, uint32_t address, uint32_t v) {
 	p->dmaWriting = true;
 	psxCodeWrite(p, address & p->ramMask & ~3u);
 	p->dmaWriting = false;
+}
+
+void dmaBoardWrite(struct Psx* p, uint32_t address, uint32_t v) {
+	ramWrite(p, address, v);
 }
 
 static uint32_t deviceRead(struct Psx* p, int channel) {
@@ -141,6 +146,14 @@ static void run(struct Psx* p, int channel) {
 		d->listEnd = false;
 		d->listNext = address;
 		gpuListPump(p);
+		return;
+	} else if (channel == PIO && p->sys573 && !toDevice) {
+		// (an arcade board's CD-ROM drive: the words go as it has them)
+		uint32_t size = d->bcr[PIO] & 0xFFFF, blocks = sync ? d->bcr[PIO] >> 16 : 1;
+		d->remaining[PIO] = (size ? size : 0x10000) * (blocks ? blocks : 0x10000);
+		d->cursor[PIO] = address;
+		if (sync) d->bcr[PIO] &= 0xFFFF;
+		sys573DmaPump(p);
 		return;
 	} else if ((channel == MDEC_IN || channel == MDEC_OUT) && sync == 1) {
 		uint32_t size = d->bcr[channel] & 0xFFFF, blocks = d->bcr[channel] >> 16;
