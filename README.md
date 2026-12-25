@@ -36,6 +36,25 @@ picture one frame late (One Frame Late), drawing it while the next frame runs.
   Vulkan headers in `arqulators/deps/vulkan` are Apache-2.0 OR MIT, and gfx's memory comes from AMD's
   Vulkan Memory Allocator (MIT).
 
+## Arcade boards
+
+Konami's System 573 runs, with its CD drive, security cartridges, flash cards, digital sound board and
+dance stage. The board was worked out from MAME's descriptions of the hardware and is arqPSX's own code;
+its MP3 decoder is dr_mp3 (public domain or MIT-0). It takes MAME's sets: the set's zip with, for a game on disc, the
+CHD in a folder of the set's name beside it, and the parent's zip where the set needs it. `sys573.zip` (the
+board's BIOS) goes beside them or in the system folder, as does `k573_dio.zip` for games with the digital
+sound board. Open the zip with the arqPSX Archives core (RetroArch unpacks zips for the other), or the
+CHD with either.
+
+A game on disc installs itself into the board's flash the first time, for some minutes. Press the test
+switch when it asks, and Restart when it says to turn the power off. The install and the machine's
+settings are kept in the save folder (`<set>.flash`, `<set>.nv`). A few games ask for the test switch
+once more after installing.
+
+Coin is Select, the test switch is R3 and Service is L3; the cabinet's own controls are on the
+D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The picture is always the
+software renderer's, at the board's own resolution.
+
 ## Building
 
     git submodule update --init

@@ -533,6 +533,7 @@ static bool analogStart(void) {
 }
 
 static void padModeMessage(unsigned port, const struct Pad* d) {
+	if (psx && psx->sys573) return;
 	char text[96];
 	const char* kind = d->dualShock ? "DualShock" : d->dualAnalog ? "Dual Analog" : "PlayStation Controller";
 	const char* mode = d->dualAnalog || (d->dualShock && d->analogMode) ? "Analog" : "Digital";
@@ -1808,6 +1809,8 @@ void retro_run(void) {
 	// (upscaled, all of it scale times as many pixels)
 	int scale = gpuPictureScale(psx);
 	const char* crop = optionValue(environ_cb, "arq_psx_crop");
+	// (an arcade monitor shows all of the picture: the default's 8 lines a side would be missed)
+	if (psx->sys573 && (!crop || strcmp(crop, "Off"))) crop = "Borders";
 	if (crop && !strcmp(crop, "Borders")) {
 		int x, y;
 		gpuDisplayArea(psx, &x, &y, &w, &h);
