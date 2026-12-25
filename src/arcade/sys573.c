@@ -71,6 +71,11 @@ struct Adc {
 	uint8_t bits, setup, value;
 };
 
+// Its SARS line: high from the channel's last bit until the value's 8 bits are out
+static bool adcBusy(const struct Adc* c) {
+	return !c->cs && c->bits >= 4 && c->bits < 13;
+}
+
 static void adcWrite(struct Adc* c, bool cs, bool clock, bool di) {
 	if (cs) {
 		c->bits = c->setup = 0;
@@ -160,13 +165,13 @@ static void nvramWrite(struct Psx* p, struct Sys573* s, uint32_t a, uint8_t v) {
 // --- the bus
 
 static uint32_t in1(struct Sys573* s) {
-	uint32_t v = 0xFFFFFFFF;
-	v &= ~0x8u;  // DIP 4 on: starts from flash
-	if (s->h8) v = (v & ~0xF0u) | (uint32_t) (s->h8[s->h8At] & 15) << 4;
-	if (!s->adc.out) v &= ~0x10000u;
-	v &= ~0x0C000000u;  // both PC card slots...
-	v |= 0x0C000000u;   // ...empty (a card pulls its line low)
-	v &= ~0x00384300u;  // no cartridge, nothing on the JVS port
+	// (DIP 4 is on: it starts from flash. The bits not wired to anything known read 0, as in MAME's notes; so do
+	// the cartridge's, 8, 9, 14 and 18, and the JVS port's, 19 to 21, with nothing there. Empty PC card slots, 26
+	// and 27, read 1)
+	uint32_t v = 0x1F001007;
+	if (s->h8) v |= (uint32_t) (s->h8[s->h8At] & 15) << 4;
+	if (s->adc.out) v |= 0x10000;
+	if (adcBusy(&s->adc)) v |= 0x20000;
 	if (s->held[0] & SYS573_COIN) v &= ~0x01000000u;
 	if (s->held[1] & SYS573_COIN) v &= ~0x02000000u;
 	if ((s->held[0] | s->held[1]) & SYS573_SERVICE) v &= ~0x10000000u;
@@ -298,6 +303,8 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	s->log = getenv("PSX_ARCLOG") != NULL;
 	memcpy(p->bios, bios->data, BIOS_SIZE);
 	psxRamMegabytes(p, 4);
+	p->gpu.rowMask = 1023;  // (2 MB of VRAM; the software renderer at 1x draws it)
+	p->softScale = 1;
 	return true;
 }
 
