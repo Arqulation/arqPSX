@@ -66,7 +66,8 @@ struct GpuVertex {
 
 struct Gpu {
 	uint16_t* vram;  // vramStore, or the drawing thread's VRAM it shares with its partner
-	uint16_t vramStore[512 * 1024];
+	uint32_t rowMask;  // VRAM's lines less one: 511, or 1023 with an arcade board's 2 MB (set before the GPU resets)
+	uint16_t vramStore[1024 * 1024];
 	uint16_t clut[256];
 	uint32_t clutTag, clutCount;
 	struct { uint32_t xAnd, xAdd, yAnd, yAdd; } window;
