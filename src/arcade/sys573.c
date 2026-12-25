@@ -4,8 +4,9 @@
 #include "arcade/sys573.h"
 
 #include "arcade/atapi.h"
+#include "arcade/cartridge.h"
+#include "arcade/digital.h"
 #include "arcade/sets.h"
-#include "arcade/x76.h"
 #include "psx.h"
 
 #include <stdio.h>
@@ -135,11 +136,13 @@ static void stageWrite(struct Stage* g, bool data, bool clock) {
 static uint32_t stageLines(const struct Stage* g) {
 	if (!g->answering) return 0xFF;
 	int const n = g->answering - 1;
-	return 0xFF & ~(uint32_t) (SYS573_RIGHT | SYS573_UP) | (n & 1 ? SYS573_UP : 0) | (n == 1 || n == 2 ? SYS573_RIGHT : 0);
+	return (0xFF & ~(uint32_t) (SYS573_RIGHT | SYS573_UP)) | (n & 1 ? SYS573_UP : 0) | (n == 1 || n == 2 ? SYS573_RIGHT : 0);
 }
 
 struct Sys573 {
 	struct Flash flash[8];  // pairs, the even bytes' chip then the odd's
+	struct Flash* card[2];  // what's in the PC card slots: flash cards, of the same chips
+	int cardChips[2];
 	struct Adc adc;
 	uint16_t control, security;
 	uint8_t nvram[NVRAM_SIZE];  // an M48T58's, its last 8 bytes the clock's registers
@@ -152,8 +155,9 @@ struct Sys573 {
 	struct Stage stage[2];
 	struct Atapi drive;
 	bool driveIrq;
-	struct X76 lock;     // the security cartridge's chip
-	bool hasLock;
+	struct Cartridge cartridges[2];  // the game's, and the one it's installed with, if it has one
+	struct Cartridge* cartridge;     // the one in the slot
+	struct Digital* digital;  // its sound board, when the game has one
 	bool log;
 };
 
@@ -200,15 +204,18 @@ static void nvramWrite(struct Psx* p, struct Sys573* s, uint32_t a, uint8_t v) {
 
 // --- the bus
 
-static uint32_t in1(struct Sys573* s) {
-	// (DIP 4 is on: it starts from flash. The bits not wired to anything known read 0, as in MAME's notes; so do
-	// the cartridge's, 8, 9 and 14, and the JVS port's, 19 to 21, with nothing there. Empty PC card slots, 26
+static uint32_t in1(struct Psx* p, struct Sys573* s) {
+	// (DIP 4 is on, it starts from flash, but for the installation cartridge, which goes with it off. The bits not wired to anything known read 0, as in MAME's notes; so do
+	// the cartridge's converter's, 8 and 9, and the JVS port's, 19 to 21, with nothing there. Empty PC card slots, 26
 	// and 27, read 1)
 	uint32_t v = 0x1F001007;
+	if (s->cartridge != s->cartridges) v |= 8;
+	for (int i = 0; i < 2; i++) if (s->card[i]) v &= ~(0x04000000u << i);
 	if (s->h8) v |= (uint32_t) (s->h8[s->h8At] & 15) << 4;
 	if (s->adc.out) v |= 0x10000;
 	if (adcBusy(&s->adc)) v |= 0x20000;
-	if (s->hasLock && x76Read(&s->lock)) v |= 0x40000;
+	if (cartridgeData(s->cartridge)) v |= 0x40000;
+	if (cartridgeId(s->cartridge, p->cycles)) v |= 0x4000;
 	if (s->held[0] & SYS573_COIN) v &= ~0x01000000u;
 	if (s->held[1] & SYS573_COIN) v &= ~0x02000000u;
 	if ((s->held[0] | s->held[1]) & SYS573_SERVICE) v &= ~0x10000000u;
@@ -235,6 +242,10 @@ static void driveMoved(struct Psx* p, struct Sys573* s) {
 	if (s->drive.due) psxSchedule(p, s->drive.due);
 }
 
+static void cartridgeLines(struct Psx* p, struct Sys573* s) {
+	cartridgeWrite(s->cartridge, p->cycles, (uint8_t) s->security, !(s->control & 0x40));
+}
+
 void sys573Run(struct Psx* p) {
 	struct Sys573* s = p->sys573;
 	atapiRun(&s->drive, p->cycles);
@@ -243,27 +254,34 @@ void sys573Run(struct Psx* p) {
 }
 
 bool sys573Cartridge(const struct Psx* p) {
-	return p->sys573->hasLock;
+	return p->sys573->cartridge->lock != LOCK_NONE;
 }
 
 void sys573Audio(struct Psx* p, int16_t* samples, int n) {
 	atapiAudio(&p->sys573->drive, samples, n);
+	if (p->sys573->digital) digitalAudio(p->sys573->digital, p->cycles, samples, n);
+}
+
+// The pair of chips behind the flash window, NULL for none: the board's 16 MB, then the two cards', which repeat
+static struct Flash* flashAt(struct Sys573* s, uint32_t a, uint32_t* o) {
+	uint32_t const at = (uint32_t) (s->control & 0x3F) << 22 | (a & 0x3FFFFF);
+	*o = (at & 0x3FFFFF) >> 1;
+	if (at < 0x1000000) return &s->flash[at >> 22 << 1];
+	int const slot = (int) (at >> 26) - 1;
+	if (slot < 0 || slot > 1 || !s->card[slot]) return NULL;
+	return &s->card[slot][(at >> 22 & 15) << 1 & (uint32_t) (s->cardChips[slot] - 1)];
 }
 
 static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 	if (a < 0x1F400000) {
-		uint32_t const at = (uint32_t) (s->control & 0x3F) << 22 | (a & 0x3FFFFF);
-		if (at < 0x1000000) {
-			struct Flash* f = &s->flash[at >> 22 << 1];
-			uint32_t const o = (at & 0x3FFFFF) >> 1;
-			return (uint16_t) (flashRead(&f[0], o) | flashRead(&f[1], o) << 8);
-		}
-		return 0xFFFF;  // (an empty PC card slot)
+		uint32_t o;
+		struct Flash* f = flashAt(s, a, &o);
+		return f ? (uint16_t) (flashRead(&f[0], o) | flashRead(&f[1], o) << 8) : 0xFFFF;
 	}
 	int const high = a & 2 ? 16 : 0;
 	switch (a & ~3u) {
 	case 0x1F400000: return 0xFFFF;
-	case 0x1F400004: return (uint16_t) (in1(s) >> high);
+	case 0x1F400004: return (uint16_t) (in1(p, s) >> high);
 	case 0x1F400008: return high ? 0 : (uint16_t) in2(s);
 	case 0x1F40000C: return (uint16_t) (in3(s) >> high);
 	}
@@ -278,6 +296,7 @@ static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 		if (o >= NVRAM_SIZE - 8) clockShow(p, s);
 		return s->nvram[o];
 	}
+	if (s->digital && a >= 0x1F640000 && a < 0x1F640100) return digitalRead(s->digital, p->cycles, a & 0xFE);
 	if (a == 0x1F6A0000) return s->security;
 	return 0xFFFF;
 }
@@ -293,10 +312,9 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	struct Sys573* s = p->sys573;
 	if (s->log && a >= 0x1F400000 && a != 0x1F5C0000 && (a < 0x1F620000 || a >= 0x1F624000)) fprintf(stderr, "573 w %08x = %04x & %04x pc %08x frame %u\n", a, v, mask, p->cpu.pc, p->frames);
 	if (a < 0x1F400000) {
-		uint32_t const at = (uint32_t) (s->control & 0x3F) << 22 | (a & 0x3FFFFF);
-		if (at < 0x1000000) {
-			struct Flash* f = &s->flash[at >> 22 << 1];
-			uint32_t const o = (at & 0x3FFFFF) >> 1;
+		uint32_t o;
+		struct Flash* f = flashAt(s, a, &o);
+		if (f) {
 			if (mask & 0xFF) flashWrite(&f[0], o, (uint8_t) v);
 			if (mask & 0xFF00) flashWrite(&f[1], o, (uint8_t) (v >> 8));
 		}
@@ -313,13 +331,17 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		driveMoved(p, s);
 	} else if (a == 0x1F500000) {
 		s->control = (uint16_t) ((s->control & ~mask) | (v & mask));
+		cartridgeLines(p, s);
 	} else if (a >= 0x1F620000 && a < 0x1F624000) {
 		if (mask & 0xFF) nvramWrite(p, s, (a & 0x3FFF) >> 1, (uint8_t) v);
+	} else if (s->digital && a >= 0x1F640000 && a < 0x1F640100) {
+		digitalWrite(s->digital, p->cycles, a & 0xFE, v);
+		if (s->hasStage && ((a & 0xFE) == 0xE0 || (a & 0xFE) == 0xE4)) stageWrite(&s->stage[a >> 2 & 1], v & 0x1000, v & 0x2000);
 	} else if (s->hasStage && (a == 0x1F640080 || a == 0x1F640088)) {  // (its other bits and 90, 98 are lamps)
 		stageWrite(&s->stage[a >> 3 & 1], v & 0x20, v & 4);
 	} else if (a == 0x1F6A0000) {
 		s->security = (uint16_t) ((s->security & ~mask) | (v & mask));
-		if (s->hasLock) x76Write(&s->lock, s->security & 1, s->security & 2, s->security & 4, s->security & 8);
+		cartridgeLines(p, s);
 	}
 	// (0x1F5C0000 the watchdog, 0x1F600000 the lamps)
 }
@@ -356,19 +378,71 @@ void sys573Analog(struct Psx* p, int channel, uint8_t value) {
 	p->sys573->adc.in[channel & 3] = value;
 }
 
+// The cartridge for what's next: the installation's, when there is one, until the game is in the flash
+static void fitCartridge(struct Sys573* s) {
+	bool blank = true;
+	for (int i = 0; i < 0x1000 && blank; i++) blank = s->flash[0].data[i] == 0xFF && s->flash[1].data[i] == 0xFF;
+	s->cartridge = &s->cartridges[blank && s->cartridges[1].lock != LOCK_NONE];
+}
+
 void sys573Reset(struct Psx* p) {
 	struct Sys573* s = p->sys573;
+	fitCartridge(s);
 	s->control = s->security = 0;
 	s->h8At = 0;
 	s->h8Clock = false;
 	atapiReset(&s->drive);
 	s->driveIrq = false;
-	x76Reset(&s->lock);
+	cartridgeReset(s->cartridge);
 	memset(s->stage, 0, sizeof s->stage);
+	if (s->digital) digitalReset(s->digital, p->cycles);
 	for (int i = 0; i < 8; i++) {
 		s->flash[i].step = s->flash[i].mode = 0;
 		s->flash[i].erase = false;
 	}
+	for (int k = 0; k < 2; k++) {
+		for (int i = 0; i < s->cardChips[k]; i++) {
+			s->card[k][i].step = s->card[k][i].mode = 0;
+			s->card[k][i].erase = false;
+		}
+	}
+}
+
+// What the machines (by MAME's names for them) have besides the board: the digital sound board, a dance stage
+// wired to it, and flash cards in the two PC card slots, in MB
+static const struct {
+	const char* name;
+	bool digital, stage;
+	uint8_t cards[2];
+} machines[] = {
+	{ "ddr3m", 1, 1, { 0, 32 } }, { "ddr3mp", 1, 1, { 0, 32 } }, { "ddrusa", 1, 1, { 0, 0 } },
+	{ "ddr5m", 1, 1, { 0, 32 } }, { "dsfdct", 1, 1, { 0, 32 } }, { "dsfdr", 1, 1, { 0, 0 } },
+	{ "dsem", 1, 1, { 0, 0 } }, { "dsem2", 1, 1, { 0, 32 } }, { "ddrsolo", 1, 0, { 0, 0 } },
+	{ "ddrsbm", 1, 0, { 0, 0 } }, { "ddrs2k", 1, 0, { 0, 0 } }, { "ddr4ms", 1, 0, { 0, 32 } },
+	{ "drmn2m", 1, 0, { 0, 0 } }, { "drmn4m", 1, 0, { 0, 0 } }, { "drmn9m", 1, 0, { 0, 0 } },
+	{ "drmn10m", 1, 0, { 0, 0 } }, { "gtrfrk3m", 1, 0, { 16, 0 } }, { "gtrfrk5m", 1, 0, { 32, 0 } },
+	{ "gtrfrk7m", 1, 0, { 32, 0 } }, { "gtfrk10m", 1, 0, { 32, 0 } }, { "gtfrk11m", 1, 0, { 32, 0 } },
+	{ "dmx", 1, 0, { 0, 0 } }, { "mamboagg", 1, 0, { 0, 0 } }, { "mamboagga", 1, 0, { 0, 0 } },
+	{ "gchgchmp", 0, 0, { 16, 0 } }, { "ddr2ml", 0, 0, { 16, 0 } }, { "ddrbocd", 0, 0, { 16, 0 } },
+	{ "gtrfrk2m", 0, 0, { 32, 0 } }, { "gtrfrk2ml", 0, 0, { 32, 0 } }, { "pnchmn", 0, 0, { 32, 0 } },
+	{ "animechmp", 0, 0, { 32, 0 } }, { "gbbchmp", 0, 0, { 32, 0 } }, { "pnchmn2", 0, 0, { 32, 64 } },
+	{ "dsfdcta", 0, 0, { 0, 32 } }, { "gunmania", 0, 0, { 0, 32 } },
+};
+
+// A card of so many MB, with what the set has of it
+static bool insertCard(struct Sys573* s, int slot, int megabytes) {
+	int const chips = megabytes / 2;
+	if (!(s->card[slot] = calloc((size_t) chips, sizeof *s->card[slot]))) return false;
+	s->cardChips[slot] = chips;
+	for (int i = 0; i < chips; i++) {
+		if (!(s->card[slot][i].data = malloc(FLASH_SIZE))) return false;
+		memset(s->card[slot][i].data, 0xFF, FLASH_SIZE);
+		char tag[32];
+		snprintf(tag, sizeof tag, "pccard%d:%dmb:%d%c", slot + 1, megabytes, i / 2 + 1, i & 1 ? 'u' : 'l');
+		const struct ArcMemory* m = arcMemory(tag);
+		if (m) memcpy(s->card[slot][i].data, m->data, m->size < FLASH_SIZE ? m->size : FLASH_SIZE);
+	}
+	return true;
 }
 
 bool sys573Start(struct Psx* p, char* problem, size_t size) {
@@ -399,11 +473,12 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 		s->h8 = h8->data;
 		s->h8Size = h8->size;
 	}
-	const struct ArcMemory* lock = arcMemory("cassette:game:eeprom");
-	if (lock && lock->size == X76F041_SIZE) {
-		x76Load(&s->lock, lock->data, lock->size);
-		s->hasLock = true;
+	for (int i = 0; i < 2; i++) {
+		const struct ArcMemory* lock = arcMemory(i ? "cassette:install:eeprom" : "cassette:game:eeprom");
+		const struct ArcMemory* id = arcMemory(i ? "cassette:install:id" : "cassette:game:id");
+		cartridgeLoad(&s->cartridges[i], lock ? lock->data : NULL, lock ? lock->size : 0, id ? id->data : NULL, id ? id->size : 0);
 	}
+	fitCartridge(s);
 	struct Disc* disc = NULL;
 	if (*arcGame.disc && !(disc = discOpen(arcGame.disc))) {
 		sys573Stop(p);
@@ -417,6 +492,23 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	s->adc.out = s->adc.cs = true;
 	for (int i = 0; i < 4; i++) s->adc.in[i] = 0x80;
 	s->hasStage = !strcmp(arcGame.set->init, "ddr");
+	for (size_t i = 0; i < sizeof machines / sizeof *machines; i++) {
+		if (strcmp(arcGame.set->machine, machines[i].name)) continue;
+		bool made = true;
+		for (int k = 0; k < 2; k++) if (machines[i].cards[k]) made = made && insertCard(s, k, machines[i].cards[k]);
+		if (machines[i].digital) {
+			s->hasStage = machines[i].stage;
+			uint8_t* number = arcChipFile("k573_dio", 0x2B977F4D, 8);
+			s->digital = digitalCreate(number, !strcmp(arcGame.set->machine, "ddrsbm"));
+			free(number);
+			made = made && s->digital;
+		}
+		if (!made) {
+			sys573Stop(p);
+			snprintf(problem, size, "not enough memory");
+			return false;
+		}
+	}
 	s->log = getenv("PSX_ARCLOG") != NULL;
 	s->drive.log = s->log;
 	memcpy(p->bios, bios->data, BIOS_SIZE);
@@ -430,6 +522,11 @@ void sys573Stop(struct Psx* p) {
 	if (!p->sys573) return;
 	spuSetBoard(NULL);
 	for (int i = 0; i < 8; i++) free(p->sys573->flash[i].data);
+	for (int k = 0; k < 2; k++) {
+		for (int i = 0; i < p->sys573->cardChips[k]; i++) free(p->sys573->card[k][i].data);
+		free(p->sys573->card[k]);
+	}
+	digitalFree(p->sys573->digital);
 	if (p->sys573->drive.disc) discClose(p->sys573->drive.disc);
 	free(p->sys573);
 	p->sys573 = NULL;

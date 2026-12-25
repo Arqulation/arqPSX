@@ -611,6 +611,8 @@ int main(int argc, char** argv) {
 			emulationCpu = threadCpu();
 			if (gpuTime.on) gpuGlRun(p, gpuTimeOn, &gpuTime);
 		}
+		// PSXRUN_RESET=frame,...: the reset button pressed on those
+		for (const char* at = getenv("PSXRUN_RESET"); at && *at; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) if (atoi(at) == i) psxReset(p);
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
 		if (p->sys573) sys573Input(p, 0, p->sio.pad[0].buttons);
 		if (p->sio.pad[0].negcon) {

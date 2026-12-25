@@ -28,6 +28,13 @@ void x76Load(struct X76* c, const uint8_t* dump, size_t size) {
 		memcpy(c->config, dump + 28, 8);
 		memcpy(c->data, dump + 36, 512);
 	}
+	if (size == X76F100_SIZE) {
+		c->small = true;
+		memcpy(c->answer, dump, 4);
+		memcpy(c->passWrite, dump + 4, 8);
+		memcpy(c->passRead, dump + 12, 8);
+		memcpy(c->data, dump + 20, 112);
+	}
 	x76Reset(c);
 }
 
@@ -50,6 +57,7 @@ static void refuse(struct X76* c) {
 
 // The password the command asks for
 static uint8_t* password(struct X76* c) {
+	if (c->small) return (c->command & 0xE1) == 0x81 ? c->passRead : c->passWrite;
 	int const op = c->command & 0xE0;
 	if (op == OP_WRITE || (op == OP_SETUP && c->address == SET_WRITE)) return c->passWrite;
 	if (op == OP_READ || (op == OP_SETUP && c->address == SET_READ)) return c->passRead;
@@ -57,6 +65,11 @@ static uint8_t* password(struct X76* c) {
 }
 
 static void allow(struct X76* c) {
+	if (c->small) {
+		c->wrong = 0;
+		enter(c, !(c->command & 0x80) ? IDLE : c->command & 1 ? READ : WRITE);
+		return;
+	}
 	if (c->config[2] & FORGIVE) c->config[4] = 0;
 	switch (c->command & 0xE0) {
 	case OP_READ: case OP_READ_CONFIG: enter(c, READ); return;
@@ -108,8 +121,15 @@ static void addressed(struct X76* c) {
 	else enter(c, PASSWORD);
 }
 
-// The byte of the data the count is at: it goes round within its 128
+// The byte of the data the count is at: it goes round within its 128. (Past the X76F100's end, bytes that
+// aren't otherwise used)
 static uint8_t* cell(struct X76* c, unsigned n) {
+	if (c->small) {
+		unsigned const at = (c->command >> 1 & 15) * 8u + n;
+		if (at < 112) return &c->data[at];
+		c->data[511] = 0;
+		return &c->data[511];
+	}
 	unsigned const at = (c->command & 1u) << 8 | c->address;
 	return &c->data[(at & 0x180) | ((at + n) & 0x7F)];
 }
@@ -120,7 +140,7 @@ static void received(struct X76* c, uint8_t v) {
 	switch (c->phase) {
 	case COMMAND:
 		c->command = v;
-		enter(c, ADDRESS);
+		enter(c, c->small ? PASSWORD : ADDRESS);
 		break;
 	case ADDRESS:
 		c->address = v;
@@ -130,12 +150,21 @@ static void received(struct X76* c, uint8_t v) {
 		c->buffer[c->count++] = v;
 		if (c->count == 8) {
 			c->right = !memcmp(c->buffer, password(c), 8);
-			if (!c->right && (c->config[2] & COUNT_WRONG)) c->config[4]++;
+			if (!c->right && c->small) {
+				if (++c->wrong == 8) {  // (it wipes itself)
+					memset(c->passWrite, 0, 8);
+					memset(c->passRead, 0, 8);
+					memset(c->data, 0, sizeof c->data);
+					c->wrong = 0;
+				}
+			} else if (!c->right && (c->config[2] & COUNT_WRONG)) {
+				c->config[4]++;
+			}
 			enter(c, POLL);
 		}
 		break;
-	case POLL:  // C0 asks whether the password was right
-		if (v == 0xC0) {
+	case POLL:  // C0, or 55, asks whether the password was right
+		if (v == (c->small ? 0x55 : 0xC0)) {
 			if (c->right) allow(c);
 			else c->out = true;
 		}
@@ -144,7 +173,11 @@ static void received(struct X76* c, uint8_t v) {
 		c->buffer[c->count++] = v;
 		if (c->count == 8) {
 			c->count = 0;
-			if ((c->command & 0xE0) == OP_WRITE && (access(c) & 3) == 1) {
+			if (c->small && (c->command == 0xFC || c->command == 0xFE)) {
+				memcpy(c->command == 0xFC ? c->passWrite : c->passRead, c->buffer, 8);
+				break;
+			}
+			if (!c->small && (c->command & 0xE0) == OP_WRITE && (access(c) & 3) == 1) {
 				for (unsigned i = 0; i < 8; i++) if (c->buffer[i] < *cell(c, i)) c->out = true;
 				if (c->out) break;
 			}
@@ -196,7 +229,7 @@ void x76Write(struct X76* c, bool sda, bool scl, bool cs, bool rst) {
 			c->phase = IDLE;
 		} else {
 			if (c->phase == IDLE) c->phase = COMMAND;
-			else if (c->phase == READ) c->phase = ADDRESS;
+			else if (c->phase == READ && !c->small) c->phase = ADDRESS;
 			c->bit = 0;
 			c->count = 0;
 		}

@@ -7,10 +7,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Xicor's X76F041, the security cartridges' chip: 512 bytes behind passwords, on a two-wire bus with a chip
-// select and a reset. A byte goes over from its highest bit, then a ninth clock acknowledges it.
-enum { X76F041_SIZE = 548 };
+// Xicor's X76F041 and X76F100, the earlier security cartridges' chips: 512 or 112 bytes behind passwords, on
+// a two-wire bus with a chip select and a reset. A byte goes over from its highest bit, then a ninth clock acknowledges it.
+enum { X76F041_SIZE = 548, X76F100_SIZE = 132 };
 struct X76 {
+	bool small;  // an X76F100: no configuration, and its commands hold their address
+	uint8_t wrong;  // wrong passwords given it in a row
 	// The chip's contents, as its dumps have them: the answer to a reset, the write, read and configuration
 	// passwords, the configuration registers and the data
 	uint8_t answer[4], passWrite[8], passRead[8], passConfig[8], config[8], data[512];
