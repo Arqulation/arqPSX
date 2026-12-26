@@ -514,7 +514,7 @@ void sys12State(struct Psx* p, struct SaveState* s) {
 	namcoVoicesLoaded(&b->voices, p->cycles);
 	namcoEepromLoaded(&b->eeprom, p->cycles);
 	b->chipAt = p->cycles - stateClamp(p->cycles - b->chipAt, 0, (int64_t) 1 << 56);
-	b->bank &= 0xFFFF * 4 + 7;
+	b->bank &= 0x3FFFF;
 	if (b->askedCount > 2) b->askedCount = 0;
 	if (b->clockBit > CLOCK_BITS) b->clockBit = CLOCK_BITS;
 	b->clockBase = stateClamp(b->clockBase, 0, (int64_t) 1 << 36);

@@ -739,7 +739,7 @@ int main(int argc, char** argv) {
 			if (!psxSaveState(p, again, stateSize)) return 1;
 			size_t at = 0;
 			while (at < stateSize && again[at] == state[at]) at++;
-			if (at < stateSize && !reloadDiffers++) fprintf(stderr, "frame %d: saved again, the state differs at byte %zu\n", i, at);
+			if (at < stateSize && !reloadDiffers++) fprintf(stderr, "frame %d: saved again, the state differs at byte %zu of %zu (%02x, was %02x)\n", i, at, stateSize, again[at], state[at]);
 			reloadChecked++;
 		}
 		const char* ram = getenv("PSXRUN_RAM");
