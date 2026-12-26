@@ -83,7 +83,7 @@ static uint32_t ioReadInner(struct Psx* p, uint32_t a, int size) {
 	}
 	if (a >= 0x1F801000 && a < 0x1F801024) {
 		static const uint32_t fixed[9] = { 0x1F000000, 0x1F000000 };
-		return (p->memControl[(a & 0x1F) >> 2] | fixed[(a & 0x1F) >> 2]) >> shift;
+		return (p->memControl[(a & 0x3F) >> 2] | fixed[(a & 0x3F) >> 2]) >> shift;
 	}
 	if (a >= 0x1F801060 && a < 0x1F801064) {
 		return p->ramSize >> shift;
@@ -135,7 +135,7 @@ static void ioWrite(struct Psx* p, uint32_t a, uint32_t v, int size) {
 	} else if (a >= 0x1F801000 && a < 0x1F801024) {
 		// Memory control: Mednafen's masks and fixed bits
 		static const uint32_t mask[9] = { 0x00FFFFFF, 0x00FFFFFF, 0xFFFFFFFF, 0x2F1FFFFF, 0xFFFFFFFF, 0x2F1FFFFF, 0x2F1FFFFF, 0xFFFFFFFF, 0x0003FFFF };
-		p->memControl[(a & 0x1F) >> 2] = (v << shift) & mask[(a & 0x1F) >> 2];
+		p->memControl[(a & 0x3F) >> 2] = (v << shift) & mask[(a & 0x3F) >> 2];
 	} else if (a >= 0x1F801060 && a < 0x1F801064) {
 		p->ramSize = v << shift;
 	} else if (a >= 0x1F801040 && a < 0x1F801060) {
