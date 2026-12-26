@@ -58,9 +58,9 @@ struct Sys12 {
 	const uint8_t* dmaFrom;
 	uint32_t dmaSize;
 	enum Banks banks;
-	bool tag, guns, copies, log;
+	bool tag, guns, rifle, copies, log;  // (rifle: a gun that the H8 reads as two of its analog inputs)
 	uint32_t held[4];
-	uint16_t gun[4];
+	uint16_t gun[4], analog[4];
 };
 
 // (the H8's calls have no argument for whose they are: the one board there is)
@@ -163,7 +163,9 @@ static void chipOut(enum H8Port port, uint8_t data) {
 }
 static uint16_t chipAnalog(unsigned channel) {
 	static const char* const tags[4] = { "ADC_0", "ADC_1", "ADC_2", "ADC_3" };
-	return channel < 4 ? (uint16_t) namcoPort(tags[channel], 0, machine->sys12->held, 0) : 0;
+	struct Sys12* s = machine->sys12;
+	if (channel > 3) return 0;
+	return s->rifle ? s->analog[channel] : (uint16_t) namcoPort(tags[channel], 0, s->held, s->analog[channel]);
 }
 
 static uint8_t* linkByte(uint32_t a) {
@@ -358,10 +360,19 @@ void sys12Input(struct Psx* p, int player, uint32_t held) {
 	p->sys12->held[player & 3] = held;
 }
 bool sys12HasGuns(const struct Psx* p) {
-	return p->sys12->guns;
+	return p->sys12->guns || p->sys12->rifle;
+}
+void sys12Analog(struct Psx* p, int channel, uint16_t value) {
+	p->sys12->analog[channel & 3] = value & 0x3FF;
 }
 void sys12Gun(struct Psx* p, int player, float x, float y) {
 	// (its counts from edge to edge, by MAME's notes)
+	if (p->sys12->rifle) {
+		if (player) return;
+		p->sys12->analog[1] = (uint16_t) (0x7A + x * 0x240);
+		p->sys12->analog[2] = (uint16_t) (0x1F + (1 - y) * 0x1BF);
+		return;
+	}
 	p->sys12->gun[(player & 1) * 2] = (uint16_t) (0xDC + x * (0x387 - 0xDC));
 	p->sys12->gun[(player & 1) * 2 + 1] = (uint16_t) (0x28 + y * (0x11B - 0x28));
 }
@@ -415,6 +426,8 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 		s->tag = sets[i].tag;
 		s->guns = sets[i].guns;
 	}
+	s->rifle = !strcmp(arcGame.set->machine, "golgo13");
+	s->analog[2] = 0x200;  // (a wheel in its middle)
 	s->copies = strcmp(arcGame.set->machine, "coh700") && strcmp(arcGame.set->machine, "aplarail") && strcmp(arcGame.set->machine, "technodr");
 	s->program = program->data, s->programSize = program->size;
 	if (banked && banked->size) s->banked = banked->data, s->bankedSize = banked->size;
@@ -477,6 +490,7 @@ void sys12State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->clockOn);
 	STATE(s, b->clockLine);
 	STATE(s, b->clockBit);
+	STATE(s, b->analog);
 	STATE(s, b->clockRegs);
 	STATE(s, b->clockBase);
 	STATE(s, b->clockAt);

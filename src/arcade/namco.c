@@ -169,7 +169,7 @@ uint32_t namcoPort(const char* tag, uint32_t rest, const uint32_t held[4], uint3
 		for (int k = arcPorts[i].first; k < arcPorts[i].first + arcPorts[i].count; k++) {
 			const struct ArcField* f = &arcFields[k];
 			uint32_t at = f->value;
-			if (f->kind == ARC_FIELD_PADDLE || f->kind == ARC_FIELD_PEDAL) at = analog;
+			if (f->kind == ARC_FIELD_PADDLE || f->kind == ARC_FIELD_PEDAL || f->kind == ARC_FIELD_BRAKE) at = analog;
 			else if (f->player < 4 && held[f->player] & heldBit(f)) at ^= f->mask;
 			v = (v & ~f->mask) | (at & f->mask);
 		}

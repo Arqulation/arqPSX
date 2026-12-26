@@ -58,8 +58,15 @@ slots are the core's two memory cards.
 Namco's System 11 runs too, from the set's zip (and its parent's, where the set needs it), with `namcoc76.zip`,
 the program inside its sound processor, beside it or in the system folder. That processor and the sound
 chip are Arqulators' shared ones, after MAME's; the rest is arqPSX's own, from MAME's descriptions. The operator's
-settings and scores are kept in `<set>.nv`. The wheel is the left stick and the pedal R2; a light gun aims,
+settings and scores are kept in `<set>.nv`. The wheel is the left stick, the pedal R2 and the brake L2; a light gun aims,
 or the left stick in its place. The bowling game's lane isn't emulated, so it waits for its ball.
+
+Namco's System 12 runs from the set's zip (and its parent's, where the set needs it), and keeps its settings the
+same way. Its H8/3002 and sound chip are Arqulators' shared ones, after MAME's; the rest is arqPSX's own. The brake is
+L2; the sniper games' rifle aims as a light gun does, with the sensor at its scope on a button. The kart game runs
+as a cabinet by itself. Not emulated: the boards with a CD-ROM drive (`truckk`, `ujlnow`), those with a JVS
+controls board (`technodr`, `aplarail`), and the one with 16 MB of RAM (`sws2001`). Two early versions,
+`tektagtja3` and `tektagtjb`, stop as they start.
 
 Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and

@@ -110,7 +110,7 @@ static const struct { unsigned id; uint32_t bit; } others[] = {
 };
 
 static bool isAnalog(int kind) {
-	return kind == ARC_FIELD_PADDLE || kind == ARC_FIELD_PEDAL || kind == ARC_FIELD_STICK_X || kind == ARC_FIELD_STICK_Y;
+	return kind == ARC_FIELD_PADDLE || kind == ARC_FIELD_PEDAL || kind == ARC_FIELD_BRAKE || kind == ARC_FIELD_STICK_X || kind == ARC_FIELD_STICK_Y;
 }
 
 void arcadeControls(retro_environment_t environment) {
@@ -140,6 +140,7 @@ void arcadeControls(retro_environment_t environment) {
 			case ARC_FIELD_BUTTON: if (f->number >= 1 && f->number <= 10) id = buttonIds[f->number - 1]; break;
 			case ARC_FIELD_PADDLE: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Wheel"; break;
 			case ARC_FIELD_PEDAL: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Pedal"; break;
+			case ARC_FIELD_BRAKE: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_L2; name = "Brake Pedal"; break;
 			case ARC_FIELD_STICK_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Rod X"; break;
 			case ARC_FIELD_STICK_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Rod Y"; break;
 			case ARC_FIELD_MOUSE_Y: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_RIGHT; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Reel"; break;
@@ -225,11 +226,13 @@ void arcadeInput(struct Psx* p, retro_input_state_t state) {
 				float v;
 				int low, high;
 				// (what the cabinets' own turn between, by MAME's notes)
-				if (f->kind == ARC_FIELD_PEDAL) {
-					v = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, RETRO_DEVICE_ID_JOYPAD_R2) / 32767.0f;
-					if (v < 0.05f && state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2)) v = 1;
+				if (f->kind == ARC_FIELD_PEDAL || f->kind == ARC_FIELD_BRAKE) {
+					unsigned const id = f->kind == ARC_FIELD_PEDAL ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2;
+					v = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id) / 32767.0f;
+					if (v < 0.05f && state(port, RETRO_DEVICE_JOYPAD, 0, id)) v = 1;
 					v = v * 2 - 1;
 					low = p->sys11 ? 0x7F : 0xC0, high = p->sys11 ? 0 : 0xF0;
+					if (p->sys12) low = 0, high = 0x15A;
 				} else {
 					bool const y = f->kind == ARC_FIELD_STICK_Y;
 					v = axis(state, port, RETRO_DEVICE_INDEX_ANALOG_LEFT, y ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X,
@@ -238,8 +241,9 @@ void arcadeInput(struct Psx* p, retro_input_state_t state) {
 					low = f->kind == ARC_FIELD_PADDLE ? 0x48 : 0x20;
 					high = f->kind == ARC_FIELD_PADDLE ? 0xB7 : 0xDF;
 					if (p->sys11) low = 0xC8, high = 0x38;
+					if (p->sys12) low = 0xE0, high = 0x320;
 				}
-				boardAnalog(p, tag[strlen(tag) - 1] - '0', (uint8_t) ((float) low + (v + 1) * 0.5f * (float) (high - low) + 0.5f));
+				boardAnalog(p, tag[strlen(tag) - 1] - '0', (uint16_t) ((float) low + (v + 1) * 0.5f * (float) (high - low) + 0.5f));
 			}
 		}
 	}

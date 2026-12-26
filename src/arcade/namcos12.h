@@ -29,6 +29,8 @@ uint32_t sys12DmaWord(struct Psx* p);
 void sys12Audio(struct Psx* p, int16_t* samples, int n);
 // As in namcos11.h
 void sys12Input(struct Psx* p, int player, uint32_t held);
+// A wheel or pedal, from 0 to 0x3FF
+void sys12Analog(struct Psx* p, int channel, uint16_t value);
 bool sys12HasGuns(const struct Psx* p);
 void sys12Gun(struct Psx* p, int player, float x, float y);
 int64_t sys12SettingsDirty(const struct Psx* p);

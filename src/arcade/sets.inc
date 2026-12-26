@@ -3855,7 +3855,7 @@ const struct ArcField arcFields[] = {
 	{0x0001, 0x0000, 0, 0, 0, ARC_FIELD_COIN, 0, 1},
 	{0x0080, 0x0000, 304, 0, 0, ARC_FIELD_FIXED, 0, 0},
 	{0xffff, 0x5e00, 305, 0, 0, ARC_FIELD_PADDLE, 0, 0},
-	{0xffff, 0x5e00, 307, 0, 0, ARC_FIELD_PEDAL, 0, 0},
+	{0xffff, 0x5e00, 307, 0, 0, ARC_FIELD_BRAKE, 0, 0},
 	{0xffff, 0x9a00, 309, 0, 0, ARC_FIELD_PEDAL, 0, 0},
 	{0x0080, 0x0000, 0, 0, 0, ARC_FIELD_START, 0, 1},
 	{0x0040, 0x0000, 0, 0, 0, ARC_FIELD_SERVICE, 0, 1},
@@ -3955,7 +3955,7 @@ const struct ArcField arcFields[] = {
 	{0x8000, 0x0000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
 	{0x7030, 0x0000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
 	{0x03ff, 0x0200, 305, 0, 0, ARC_FIELD_PADDLE, 0, 0},
-	{0x03ff, 0x0200, 307, 0, 0, ARC_FIELD_PEDAL, 0, 0},
+	{0x03ff, 0x0200, 307, 0, 0, ARC_FIELD_BRAKE, 0, 0},
 	{0x03ff, 0x0200, 309, 0, 0, ARC_FIELD_PEDAL, 0, 0},
 	{0x0080, 0x0000, 0, 0, 0, ARC_FIELD_START, 0, 1},
 	{0x0040, 0x0000, 0, 0, 0, ARC_FIELD_SERVICE, 0, 1},
@@ -3963,7 +3963,7 @@ const struct ArcField arcFields[] = {
 	{0x0010, 0x0000, 320, 0, 0, ARC_FIELD_DOWN, 0, 0},
 	{0x0002, 0x0000, 329, 0, 0, ARC_FIELD_BUTTON, 0, 3},
 	{0xf00d, 0x0000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
-	{0x03ff, 0x00ad, 307, 0, 0, ARC_FIELD_PEDAL, 0, 0},
+	{0x03ff, 0x00ad, 307, 0, 0, ARC_FIELD_BRAKE, 0, 0},
 	{0x03ff, 0x00ad, 309, 0, 0, ARC_FIELD_PEDAL, 0, 0},
 };
 

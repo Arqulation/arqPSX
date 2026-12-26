@@ -53,8 +53,10 @@ void boardAudio(struct Psx* p, int16_t* samples, int n) {
 void boardInput(struct Psx* p, int player, uint32_t held) {
 	if (p->sys12) sys12Input(p, player, held); else if (p->sys11) sys11Input(p, player, held); else sys573Input(p, player, held);
 }
-void boardAnalog(struct Psx* p, int channel, uint8_t value) {
-	if (p->sys11) sys11Analog(p, channel, value); else if (p->sys573) sys573Analog(p, channel, value);
+void boardAnalog(struct Psx* p, int channel, uint16_t value) {
+	if (p->sys12) sys12Analog(p, channel, value);
+	else if (p->sys11) sys11Analog(p, channel, (uint8_t) value);
+	else if (p->sys573) sys573Analog(p, channel, (uint8_t) value);
 }
 bool boardHasGuns(const struct Psx* p) {
 	return p->sys12 ? sys12HasGuns(p) : p->sys11 && sys11HasGuns(p);

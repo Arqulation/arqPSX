@@ -30,7 +30,7 @@ void boardOut(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask);
 void boardAudio(struct Psx* p, int16_t* samples, int n);
 // Player n's (0 to 3) lever and buttons held (the bits are in sys573.h), and a wheel, pedal or stick
 void boardInput(struct Psx* p, int player, uint32_t held);
-void boardAnalog(struct Psx* p, int channel, uint8_t value);
+void boardAnalog(struct Psx* p, int channel, uint16_t value);
 // Whether it has light guns, and where player n's (0 or 1) points, from 0 to 1 across and down the picture
 bool boardHasGuns(const struct Psx* p);
 void boardGun(struct Psx* p, int player, float x, float y);

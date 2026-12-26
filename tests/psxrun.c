@@ -624,6 +624,13 @@ int main(int argc, char** argv) {
 		for (const char* at = getenv("PSXRUN_RESET"); at && *at; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) if (atoi(at) == i) psxReset(p);
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
 		if (p->board) boardInput(p, 0, p->sio.pad[0].buttons);
+		if (p->board && getenv("PSXRUN_AIM")) boardGun(p, 0, (float) (aimX + 32767) / 65534, (float) (aimY + 32767) / 65534);
+		// PSXRUN_WHEEL=from-to:channel:value,...: an arcade board's wheels and pedals (the value in hexadecimal; the last that fits counts)
+		for (const char* at = getenv("PSXRUN_WHEEL"); p->board && at && *at; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) {
+			int since, until, channel;
+			unsigned value;
+			if (sscanf(at, "%d-%d:%d:%x", &since, &until, &channel, &value) == 4 && i >= since && i <= until) boardAnalog(p, channel, (uint16_t) value);
+		}
 		if (p->sio.pad[0].negcon) {
 			// (a NeGcon: Cross holds I down, Square II, the twist centred)
 			uint16_t b = p->sio.pad[0].buttons;

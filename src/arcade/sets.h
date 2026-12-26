@@ -87,7 +87,7 @@ enum ArcFieldKind {
 	ARC_FIELD_GUN_X, ARC_FIELD_GUN_Y,      // where a light gun points
 	ARC_FIELD_MOUSE_X, ARC_FIELD_MOUSE_Y,  // counts that go up and down as it moves
 	ARC_FIELD_TRACKBALL_X, ARC_FIELD_TRACKBALL_Y,
-	ARC_FIELD_PADDLE, ARC_FIELD_PEDAL,
+	ARC_FIELD_PADDLE, ARC_FIELD_PEDAL, ARC_FIELD_BRAKE,
 };
 
 struct ArcField {
