@@ -27,7 +27,8 @@ struct Serial {              // a 16550's, as far as its programs ask, with the 
 	uint8_t in;
 	bool has;
 	uint8_t player, chapter;  // its number on the line; the film's
-	bool on;
+	bool on, irq;
+	int64_t sentAt;           // when the CPU's own port is done with a byte, or 0
 	uint8_t playing;          // 0 stopped, 1 plays, 2 pauses
 };
 struct I2c {                 // the later sets' security chip, 256 bytes with no lock
@@ -41,7 +42,7 @@ struct Twinkle {
 	bool irq;
 	struct X76 x76;
 	struct I2c i2c;
-	bool hasX76;
+	bool hasX76, line;       // the player is on the CPU's own port
 	uint8_t security;        // the lines to it
 	uint8_t clock[64], clockAt, xram[XRAM], page;
 	int64_t clockBase, clockFrom, clockOff;
@@ -178,6 +179,57 @@ static void serialWrite(struct Psx* p, struct Serial* s, int reg, uint8_t v) {
 	else s->reg[reg] = v;
 }
 
+bool twinkleHasLine(const struct Psx* p) {
+	return p->twinkle->line;
+}
+static void lineRun(struct Psx* p) {
+	struct Serial* s = &p->twinkle->serial;
+	uint16_t const control = p->sio.sio1[1];
+	bool rings = false;
+	if (s->sentAt && p->cycles >= s->sentAt) {
+		s->sentAt = 0;
+		rings = control & 0x400;
+	}
+	bool const had = s->has;
+	hear(p, s);
+	if (s->has && !had && control & 0x800) rings = true;
+	if (rings && !s->irq) {
+		s->irq = true;
+		psxIrq(p, IRQ_SIO1);
+	}
+	if (s->sentAt) psxSchedule(p, s->sentAt);
+	if (s->at < SPOKEN && !s->has) psxSchedule(p, s->sayAt);
+}
+uint16_t twinkleLineRead(struct Psx* p, unsigned reg) {
+	struct Serial* s = &p->twinkle->serial;
+	lineRun(p);
+	uint8_t const v = s->in;
+	switch (reg) {
+	case 0:
+		s->has = false;
+		lineRun(p);
+		return v;
+	case 4: return (uint16_t) (0x180 | (s->sentAt ? 0 : 5) | s->has << 1 | s->irq << 9);
+	case 8: case 10: return p->sio.sio1[(reg - 8) / 2];
+	case 14: return p->sio.sio1[2];
+	}
+	return 0;
+}
+void twinkleLineWrite(struct Psx* p, unsigned reg, uint16_t v) {
+	struct Serial* s = &p->twinkle->serial;
+	lineRun(p);
+	if (!reg) {
+		told(p, s, (uint8_t) v);
+		s->sentAt = p->cycles + BYTE_TIME;
+	} else if (reg == 8) p->sio.sio1[0] = v;
+	else if (reg == 10) {
+		p->sio.sio1[1] = v & 0xFFAF;
+		if (v & 0x50) s->irq = false;
+		if (v & 0x40) s->has = false, s->sentAt = 0;
+	} else if (reg == 14) p->sio.sio1[2] = v;
+	lineRun(p);
+}
+
 // The super I/O chip: of what's in it, its second serial port, and its settings' lock
 static uint8_t superRead(struct Psx* p, unsigned port) {
 	struct Twinkle* s = p->twinkle;
@@ -300,6 +352,7 @@ void twinkleDmaPump(struct Psx* p) {
 void twinkleRun(struct Psx* p) {
 	scsiRun(&p->twinkle->scsi, p->cycles);
 	twinkleDmaPump(p);
+	if (p->twinkle->line) lineRun(p);
 }
 
 // --- the bus
@@ -446,6 +499,7 @@ bool twinkleStart(struct Psx* p, char* problem, size_t size) {
 	p->twinkle = s;
 	p->board = true;
 	scsiInit(&s->scsi, disc, DRIVE);
+	s->line = !strcmp(arcGame.set->machine, "twinklex");
 	s->hasX76 = lock && lock->size > I2C;
 	if (s->hasX76) x76Load(&s->x76, lock->data, lock->size);
 	else if (lock) memcpy(s->i2c.data, lock->data, lock->size);
@@ -491,7 +545,8 @@ void twinkleState(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->parts);
 	STATE(s, b->serial);
 	if (!s->load || !s->data) return;
-	STATE_BOOLS(&b->irq, &b->i2c.sda, &b->i2c.scl, &b->i2c.out, &b->serial.has, &b->serial.on);
+	STATE_BOOLS(&b->irq, &b->i2c.sda, &b->i2c.scl, &b->i2c.out, &b->serial.has, &b->serial.on, &b->serial.irq);
+	if (b->serial.sentAt) b->serial.sentAt = stateClamp(b->serial.sentAt, 0, p->cycles + BYTE_TIME);
 	x76Loaded(&b->x76);
 	if (b->i2c.phase > I2C_READ) b->i2c.phase = I2C_IDLE;
 	b->i2c.bit &= 15;

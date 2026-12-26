@@ -4,6 +4,7 @@
 #include <string.h>
 #include "psx.h"
 #include "arcade/sys573.h"
+#include "arcade/twinkle.h"
 #include "arcade/zn.h"
 
 // SIO0: the controller and memory card port, a byte at a time. The pad's and the card's answers and
@@ -814,6 +815,7 @@ void sioRun(struct Psx* p) {
 uint32_t sioRead(struct Psx* p, uint32_t address, int size) {
 	struct Sio* s = &p->sio;
 	if (address >= 0x1F801050) {
+		if (p->twinkle && twinkleHasLine(p)) return twinkleLineRead(p, address & 0xE) >> (address & 1) * 8;
 		// SIO1 (the serial port) has nothing on it: its registers just keep what's written, until a reset.
 		switch (address & 0xE) {
 		case 0x4: return p->sys573 && sys573Cartridge(p) ? 0x85 : 5;  // (a security cartridge holds its DSR line)
@@ -848,6 +850,10 @@ uint32_t sioRead(struct Psx* p, uint32_t address, int size) {
 void sioWrite(struct Psx* p, uint32_t address, uint32_t value, int size) {
 	struct Sio* s = &p->sio;
 	if (address >= 0x1F801050) {
+		if (p->twinkle && twinkleHasLine(p)) {
+			twinkleLineWrite(p, address & 0xE, value & 0xFFFF);
+			return;
+		}
 		switch (address & 0xE) {
 		case 0x8: p->sio.sio1[0] = value & 0xFF; break;
 		case 0xA:

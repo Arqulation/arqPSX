@@ -20,6 +20,9 @@ enum { SHARED = 0x400, TO_SOUND = 0x3FE };  // (a byte left there by the main bo
 enum { TICK = HERTZ / 60 };
 enum { ON_TICK = 0x80, ON_DMA = 0x100, ON_CALL = 0x200, ON_DISK = 0x400 };  // its control register: 0 takes the interrupt back
 
+enum { BLOCK = ATA_SECTOR / 2, BLOCKS = RF5C400_WORDS / BLOCK, OWN = 256 };
+static const uint32_t COUNTS = 0x80000000;
+
 struct TwSound {
 	struct M68000 cpu;
 	struct Rf5c400 chip;
@@ -34,9 +37,11 @@ struct TwSound {
 	uint16_t control, bank;
 	uint8_t calls;           // interrupts asked for, a bit for each level
 	// Not in the state as they are:
-	uint16_t* wave;          // (32 MB, of which the board has 24)
+	uint16_t* wave;          // (32 MB, of which the board has 24; a state has it by its blocks)
 	int16_t ring[RING][2];
 	uint32_t made, taken;
+	uint32_t* source;        // for each BLOCK of wave: 0 for all zeros, 1 for its own, COUNTS and a word that the others count up from, or the disk's sector that's in it, +2
+	uint32_t coming;         // the sector that's being put there, +2
 	bool log;
 	struct AtaDisk* disk;
 	const uint8_t* rom;
@@ -67,7 +72,10 @@ static void diskMoved(struct TwSound* f) {
 	if (ataDmaAsks(&f->ata)) {
 		chipTo(f);
 		while (ataDmaAsks(&f->ata)) {
-			f->wave[(f->bank * 0x400000u + f->dmaAt++) & (RF5C400_WORDS - 1)] = ataRead(f->disk, &f->ata, &f->kept, ATA_DATA, f->clock);
+			uint32_t const at = (f->bank * 0x400000u + f->dmaAt++) & (RF5C400_WORDS - 1);
+			if (!(at % BLOCK)) f->coming = f->ata.at || f->kept.count || ataPlace(&f->ata) + 2 >= COUNTS ? 0 : ataPlace(&f->ata) + 2;
+			f->wave[at] = ataRead(f->disk, &f->ata, &f->kept, ATA_DATA, f->clock);
+			f->source[at / BLOCK] = at % BLOCK == BLOCK - 1 && f->coming ? f->coming : 1;
 		}
 	}
 	if (f->ata.rises != f->rises && f->control & ON_DISK) f->calls |= 1 << 6;
@@ -116,7 +124,10 @@ static void busWrite(bool upper, bool lower, uint32_t a, uint16_t v) {
 		put(&f->ram[(a - 0x100000) >> 1], v, mask);
 	} else if (a >= 0x800000) {
 		chipTo(f);
-		put(&f->wave[(f->bank * 0x400000u + ((a - 0x800000) >> 1)) & (RF5C400_WORDS - 1)], v, mask);
+		uint32_t const at = (f->bank * 0x400000u + ((a - 0x800000) >> 1)) & (RF5C400_WORDS - 1);
+		uint16_t const was = f->wave[at];
+		put(&f->wave[at], v, mask);
+		if (f->wave[at] != was) f->source[at / BLOCK] = 1;
 	} else if (a >= 0x400000 && a < 0x401000) {
 		chipTo(f);
 		rf5c400Write(&f->chip, f->wave, a >> 1 & 0x7FF, v);
@@ -124,7 +135,9 @@ static void busWrite(bool upper, bool lower, uint32_t a, uint16_t v) {
 		if (f->log && (a >> 1 & 7) == 7) {
 			fprintf(stderr, "twinkle disk command %02x: sector %02x%02x%02x%02x, count %u, to %x:%06x\n", v & 0xFF, f->ata.head, f->ata.high, f->ata.low, f->ata.number, f->ata.count, f->bank, f->dmaAt);
 		}
+		bool const clean = !f->kept.count;
 		ataWrite(f->disk, &f->ata, &f->kept, a >> 1 & 7, a & 0xE ? v & 0xFF : v, f->clock);
+		if (clean && f->kept.count) for (uint32_t b = 0; b < BLOCKS; b++) f->source[b] = f->source[b] != 0;
 		diskMoved(f);
 	} else if (a >= 0x280000 && a < 0x280800) {
 		if (lower) f->shared[a >> 1 & (SHARED - 1)] = (uint8_t) v;
@@ -237,9 +250,9 @@ struct TwSound* twsCreate(int64_t now, const char* disk, char* problem, size_t s
 		return NULL;
 	}
 	struct TwSound* f = calloc(1, sizeof *f);
-	if (f) f->wave = calloc(RF5C400_WORDS, 2);
-	if (!f || !f->wave) snprintf(problem, size, "not enough memory");
-	if (!f || !f->wave || !(f->disk = ataOpen(disk, HERTZ, problem, size))) {
+	if (f) f->wave = calloc(RF5C400_WORDS, 2), f->source = calloc(RF5C400_WORDS / BLOCK, 4);
+	if (!f || !f->wave || !f->source) snprintf(problem, size, "not enough memory");
+	if (!f || !f->wave || !f->source || !(f->disk = ataOpen(disk, HERTZ, problem, size))) {
 		twsDestroy(f);
 		return NULL;
 	}
@@ -252,7 +265,51 @@ void twsDestroy(struct TwSound* f) {
 	if (!f) return;
 	if (f->disk) ataClose(f->disk);
 	free(f->wave);
+	free(f->source);
 	free(f);
+}
+
+// The memory is full of sectors, so a state has which ones they are, and the few other blocks that hold something else.
+struct Own {
+	uint32_t count, at[OWN];
+	uint16_t words[OWN][BLOCK];
+};
+static void waveState(struct TwSound* f, struct SaveState* s) {
+	static uint32_t was[BLOCKS];
+	static struct Own own;
+	bool const loads = s->load && s->data;
+	memset(&own, 0, sizeof own);
+	if (loads) memcpy(was, f->source, sizeof was);
+	else if (s->data) for (uint32_t b = 0; b < BLOCKS; b++) if (f->source[b] == 1) {
+		// (the board's test of its memory leaves it full of numbers that count up)
+		const uint16_t* const words = &f->wave[b * BLOCK];
+		unsigned n = 1;
+		while (n < BLOCK && words[n] == (uint16_t) (words[0] + n)) n++;
+		if (n == BLOCK) f->source[b] = COUNTS | words[0];
+		if (n == BLOCK || own.count == OWN) continue;
+		own.at[own.count] = b;
+		memcpy(own.words[own.count++], words, ATA_SECTOR);
+	}
+	stateBytes(s, f->source, sizeof was);
+	STATE(s, own);
+	if (!loads) return;
+	for (uint32_t b = 0; b < BLOCKS; b++) {
+		uint8_t bytes[ATA_SECTOR];
+		uint16_t* const to = &f->wave[b * BLOCK];
+		if (f->source[b] == was[b] && was[b] != 1) continue;
+		if (f->source[b] & COUNTS) {
+			f->source[b] &= COUNTS | 0xFFFF;
+			for (int i = 0; i < BLOCK; i++) to[i] = (uint16_t) (f->source[b] + (unsigned) i);
+		} else if (f->source[b] > 1 && ataSector(f->disk, &f->kept, f->source[b] - 2, bytes)) {
+			for (int i = 0; i < BLOCK; i++) to[i] = (uint16_t) (bytes[i * 2] | bytes[i * 2 + 1] << 8);
+		} else {
+			f->source[b] = f->source[b] == 1;
+			memset(to, 0, ATA_SECTOR);
+		}
+	}
+	for (uint32_t i = 0; i < own.count && i < OWN; i++) {
+		if (own.at[i] < BLOCKS && f->source[own.at[i]] == 1) memcpy(&f->wave[own.at[i] * BLOCK], own.words[i], ATA_SECTOR);
+	}
 }
 
 void twsState(struct TwSound* f, struct SaveState* s, int64_t now) {
@@ -275,14 +332,15 @@ void twsState(struct TwSound* f, struct SaveState* s, int64_t now) {
 	STATE(s, f->control);
 	STATE(s, f->bank);
 	STATE(s, f->calls);
-	stateBytes(s, f->wave, (size_t) RF5C400_WORDS * 2);
+	STATE(s, f->coming);
 	STATE(s, left);
+	if (s->load && s->data) ataKeptLoaded(&f->kept);
+	waveState(f, s);
 	if (!s->load || !s->data) return;
 	the = f;
 	m68kLoaded();
 	rf5c400Loaded(&f->chip);
 	ataLoaded(f->disk, &f->ata);
-	ataKeptLoaded(&f->kept);
 	f->base = stateClamp(f->base, now - SECOND, now);
 	f->clock = stateClamp(f->clock, 0, (now - f->base) * CLOCKS / CYCLES + 1000);
 	f->tick = stateClamp(f->tick, f->clock - TICK, f->clock + TICK);

@@ -7,6 +7,7 @@
 #include "arcade/namcos11.h"
 #include "arcade/sets.h"
 #include "arcade/sys573.h"
+#include "arcade/twinkle.h"
 #include "psx.h"
 #include "stickdpad.h"
 
@@ -18,6 +19,7 @@ static char settingsPath[4096], flashPath[4096];
 static bool settingsFailed, flashFailed;
 static uint8_t knobs[2];
 static bool knobWas[2][2];
+static float turned[2];     // the part of a step that a turntable has gone
 static float aim[2][2];  // where each gun points, 0 to 1 across and down
 static bool clicks[2];  // whether the cabinet has buttons on player 1's L3 and R3, else the service and test switches
 
@@ -50,17 +52,22 @@ bool arcadeLoad(struct Psx* p, const char* path, retro_environment_t environment
 	settingsPath[0] = flashPath[0] = 0;
 	settingsFailed = flashFailed = false;
 	memset(knobs, 0, sizeof knobs);
+	turned[0] = turned[1] = 0;
 	for (int i = 0; i < 4; i++) aim[i / 2][i & 1] = 0.5f;
+	bool kept = false;
 	folder = NULL;
 	if (environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder) {
 		snprintf(settingsPath, sizeof settingsPath, "%s/%s.nv", folder, set->name);
 		snprintf(flashPath, sizeof flashPath, "%s/%s.flash", folder, set->name);
-		boardLoadSettings(p, settingsPath);
+		kept = boardLoadSettings(p, settingsPath);
 		boardLoadFlash(p, flashPath);
 	}
 	boardClock(p, localTime());
 	if (p->sys573 && sys573Blank(p) && arcGame.discCount) {
 		snprintf(text, size, "First start: the game installs itself from its disc, which takes a few minutes. Press the test switch (R3) when it asks, and Restart when it says to turn the power off");
+	}
+	if (p->twinkle && !kept) {
+		snprintf(text, size, "First start: the game's memory is empty. Press Start when it offers BACKUP CLEAR; an older game has that in its test menu (R3), then exit from there");
 	}
 	return true;
 }
@@ -130,7 +137,9 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			const struct ArcField* f = &arcFields[k];
 			unsigned device = RETRO_DEVICE_JOYPAD, index = 0, id = 16;
 			const char* name = NULL;
+			if (arcGame.set->board == ARC_BOARD_TWINKLE && f->kind == ARC_FIELD_STICK_Y) continue;  // (its volumes: always all the way up)
 			switch (f->kind) {
+			case ARC_FIELD_TRACKBALL_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; break;
 			case ARC_FIELD_UP: id = RETRO_DEVICE_ID_JOYPAD_UP; name = "Up"; break;
 			case ARC_FIELD_DOWN: id = RETRO_DEVICE_ID_JOYPAD_DOWN; name = "Down"; break;
 			case ARC_FIELD_LEFT: id = RETRO_DEVICE_ID_JOYPAD_LEFT; name = "Left"; break;
@@ -162,6 +171,10 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			else snprintf(names[n], sizeof names[n], "Button %d", f->number);
 			list[n] = (struct retro_input_descriptor) { f->player, device, index, id, names[n] };
 			n++;
+			if (f->kind == ARC_FIELD_TRACKBALL_X) {  // (a turntable: the D-pad turns it too)
+				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Turntable Left" };
+				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Turntable Right" };
+			}
 		}
 	}
 	if (!clicks[0]) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Service" };
@@ -233,7 +246,14 @@ void arcadeInput(struct Psx* p, retro_input_state_t state, bool dpad) {
 		for (int k = arcPorts[i].first; k < arcPorts[i].first + arcPorts[i].count; k++) {
 			const struct ArcField* f = &arcFields[k];
 			unsigned const port = f->player;
-			if (f->kind == ARC_FIELD_MOUSE_Y) {
+			if (f->kind == ARC_FIELD_TRACKBALL_X && p->twinkle && port < 2) {
+				float v = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) / 32767.0f;
+				if (v > -0.08f && v < 0.08f) v = 0;
+				turned[port] += v * 8;
+				int const steps = (int) turned[port];
+				turned[port] -= (float) steps;
+				twinkleTurn(p, (int) port, steps);
+			} else if (f->kind == ARC_FIELD_MOUSE_Y) {
 				float v = axis(state, port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2);
 				sys573Reel(p, (int) (v * 24));
 			} else if (f->kind == ARC_FIELD_DIAL && port < 2) {

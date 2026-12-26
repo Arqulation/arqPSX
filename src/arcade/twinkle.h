@@ -25,6 +25,10 @@ void twinkleAudio(struct Psx* p, int16_t* samples, int n);
 void twinkleInput(struct Psx* p, int player, uint32_t held);
 // How far player n's (0 or 1) turntable has turned, of 256 to a turn
 void twinkleTurn(struct Psx* p, int player, int moved);
+// The oldest sets' player is on the CPU's own second serial port (reg: 0, 4, 8, 10 or 14)
+bool twinkleHasLine(const struct Psx* p);
+uint16_t twinkleLineRead(struct Psx* p, unsigned reg);
+void twinkleLineWrite(struct Psx* p, unsigned reg, uint16_t v);
 void twinkleDmaPump(struct Psx* p);
 int64_t twinkleSettingsDirty(const struct Psx* p);
 bool twinkleSaveSettings(struct Psx* p, const char* path);

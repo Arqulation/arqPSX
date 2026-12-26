@@ -225,8 +225,8 @@ static void profReport(struct Psx* p) {
 }
 
 // The buttons held on a frame from PSXRUN_PRESS.
-static uint16_t pressed(const char* script, int frame) {
-	uint16_t held = 0;
+static uint32_t pressed(const char* script, int frame) {
+	uint32_t held = 0;
 	const char* s = script;
 	while (s && *s) {
 		int a = 0, b = 0, c = 0;
@@ -624,8 +624,9 @@ int main(int argc, char** argv) {
 		}
 		// PSXRUN_RESET=frame,...: the reset button pressed on those
 		for (const char* at = getenv("PSXRUN_RESET"); at && *at; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) if (atoi(at) == i) psxReset(p);
-		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
-		if (p->board) boardInput(p, 0, p->sio.pad[0].buttons);
+		uint32_t const held = pressed(getenv("PSXRUN_PRESS"), i);
+		p->sio.pad[0].buttons = (uint16_t) held;
+		if (p->board) boardInput(p, 0, held);
 		// (PSXRUN_AIMOFF=n: beside the screen for the last 40 frames of every n)
 		if (p->board && getenv("PSXRUN_AIMOFF") && i % atoi(getenv("PSXRUN_AIMOFF")) >= atoi(getenv("PSXRUN_AIMOFF")) - 40) boardGun(p, 0, -1, -1);
 		else if (p->board && getenv("PSXRUN_AIM")) boardGun(p, 0, (float) (aimX + 32767) / 65534, (float) (aimY + 32767) / 65534);
@@ -737,6 +738,16 @@ int main(int argc, char** argv) {
 			fprintf(stderr, "frame %d: the state didn't load\n", i);
 			return 1;
 		}
+		// PSXRUN_SUMS=1: with PSXRUN_RELOAD, a sum of each frame's state, to find where two runs part
+		if (reload && getenv("PSXRUN_SUMS")) {
+			uint64_t sum = 0xCBF29CE484222325ull;
+			for (size_t at = 0; at + 8 <= stateSize; at += 8) {
+				uint64_t v;
+				memcpy(&v, state + at, 8);
+				sum = (sum ^ v) * 0x100000001B3ull;
+			}
+			fprintf(stderr, "state %d %016llx\n", i, (unsigned long long) sum);
+		}
 		// PSXRUN_RELOAD=2: each state loaded is saved again, and must be the same
 		if (reload && !strcmp(reload, "2")) {
 			if (!again) again = malloc(stateSize);
@@ -824,6 +835,8 @@ int main(int argc, char** argv) {
 		snprintf(kept, sizeof kept, "%s.flash", getenv("PSXRUN_KEEP"));
 		if (boardFlashDirty(p) && !boardSaveFlash(p, kept)) perror(kept);
 	}
+	if (p->board) boardStop(p);
+
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);
 		fprintf(stderr, "gpu inCommand %d code %08x fifo %d drawTime %d dmaControl %u fifo0 %08x rw %u,%u %ux%u cur %u,%u\n", p->gpu.inCommand, p->gpu.inCommandCode, p->gpu.fifoCount, p->gpu.drawTime, p->gpu.dmaControl, p->gpu.fifo[p->gpu.fifoRead & 31], p->gpu.rwX, p->gpu.rwY, p->gpu.rwW, p->gpu.rwH, p->gpu.rwCurX, p->gpu.rwCurY);
