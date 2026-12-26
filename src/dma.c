@@ -177,6 +177,13 @@ static void run(struct Psx* p, int channel) {
 			count = (size ? size : 0x10000) * (blocks ? blocks : 0x10000);
 			d->bcr[channel] &= 0xFFFF;
 		}
+		uint32_t const asked = count;
+		if (channel == PIO && p->sys12 && !toDevice) {
+			// Some games ask for more than the ROM has or than the RAM's end leaves room for; the rest goes nowhere
+			uint32_t const at = address & 0x7FFFFC, room = at <= p->ramMask ? (p->ramMask + 1 - at) / 4 : 0, has = sys12DmaWords(p);
+			if (count > room) count = room;
+			if (count > has) count = has;
+		}
 		uint32_t i = 0;
 		// (to the GPU, runs of RAM at once, as a list's nodes go)
 		while (toDevice && channel == GPU && step == 4 && i < count) {
@@ -207,7 +214,7 @@ static void run(struct Psx* p, int channel) {
 			uint32_t blocks = count / ((d->bcr[channel] & 0xFFFF) ? (d->bcr[channel] & 0xFFFF) : 0x10000);
 			clocks += blocks * 7;
 		}
-		words = count;
+		words = count = asked;
 		clocks += (int64_t) count * wordCost(channel, chcr);
 	}
 	if (channel == OTC) {

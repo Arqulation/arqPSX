@@ -24,6 +24,7 @@ uint16_t sys12Read(struct Psx* p, uint32_t a);
 void sys12Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask);
 // The DMA channel its ROMs are on: a transfer starts, and its next word
 void sys12DmaStart(struct Psx* p);
+uint32_t sys12DmaWords(const struct Psx* p);  // how many are left in the ROM
 uint32_t sys12DmaWord(struct Psx* p);
 void sys12Audio(struct Psx* p, int16_t* samples, int n);
 // As in namcos11.h

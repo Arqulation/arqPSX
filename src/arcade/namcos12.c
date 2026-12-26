@@ -335,6 +335,10 @@ void sys12DmaStart(struct Psx* p) {
 	if (s->log) fprintf(stderr, "sys12: DMA from %s %08x at %08x\n", s->dmaFrom == s->program ? "program" : "banks", s->dmaAt, p->cpu.pc);
 	s->tagDma = false;
 }
+uint32_t sys12DmaWords(const struct Psx* p) {
+	const struct Sys12* s = p->sys12;
+	return s->dmaAt < s->dmaSize ? (s->dmaSize - s->dmaAt) / 4 : 0;
+}
 uint32_t sys12DmaWord(struct Psx* p) {
 	struct Sys12* s = p->sys12;
 	uint32_t v = 0xFFFFFFFF;
