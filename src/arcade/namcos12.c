@@ -144,6 +144,18 @@ static void chipWrite(uint32_t a, uint8_t v) {
 		fprintf(stderr, "sys12: H8 writes %06x = %02x at %06x\n", a, v, s->chip.PC);
 	}
 }
+// (the C352 takes its keys only as a whole word)
+static void chipWriteWord(uint32_t a, uint16_t v) {
+	struct Sys12* s = machine->sys12;
+	if (a >= 0x080000 && a < 0x090000) {
+		s->shared[(a & 0xFFFF) >> 1] = v;
+	} else if (a >= 0x280000 && a < 0x288000) {
+		namcoVoicesWrite(&s->voices, chipNow(s), (a & 0x7FFF) >> 1, v, 0xFFFF);
+	} else {
+		chipWrite(a, (uint8_t) (v >> 8));
+		chipWrite(a + 1, (uint8_t) v);
+	}
+}
 static uint8_t chipIn(enum H8Port port) {
 	struct Sys12* s = machine->sys12;
 	switch (port) {
@@ -437,7 +449,7 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 	s->clockBase = 978307200;  // 2001: the frontend sets the real time
 	s->bus = (struct H8Bus) {
 		.rom = chip->data, .romMask = chip->size - 1, .read = chipRead, .write = chipWrite, .in = chipIn, .out = chipOut,
-		.analog = chipAnalog, .clocked = serialClock,
+		.writeWord = chipWriteWord, .analog = chipAnalog, .clocked = serialClock,
 		.clockUp = { 147, 0 }, .clockDown = { 16, 0 },  // (the first line's clock is an eighth of 14.7456 MHz)
 	};
 	if (!strcmp(arcGame.set->machine, "kartduel")) {
