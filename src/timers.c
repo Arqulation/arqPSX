@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "arcade/board.h"
 #include "psx.h"
 
 // The three root counters. Counting, matching and the sync modes follow Mednafen's timer.c
@@ -231,6 +232,7 @@ void timersVblank(struct Psx* p, bool in) {
 		syncTo(p, 1, p->vblank, in);
 	}
 	p->vblank = in;
+	if (p->board) boardVblank(p, in);
 }
 
 // After a state is put back (the cycle count already checked): each timer's registers to the bits

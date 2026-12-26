@@ -284,6 +284,8 @@ struct Psx {
 	bool board;  // it's an arcade board's (arcade/board.h), not a console: one of these is around it
 	struct Sys573* sys573;
 	struct Sys11* sys11;
+	struct Sys12* sys12;
+	bool boardHigh;  // the arcade board has 1FA00000 to 1FBFFFFF too
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began
 	int traceIo;  // I/O accesses still to print

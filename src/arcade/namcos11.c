@@ -7,7 +7,7 @@
 
 #include "psx.h"
 #include "chips11.h"
-#include "files.h"
+#include "namco.h"
 #include "sets.h"
 #include "sys573.h"
 
@@ -16,62 +16,32 @@
 #include <string.h>
 
 enum {
-	SHARED = 0x8000, CHIP_ROM = 0x4000, EEPROM = 0x800, WINDOW = 0x100000,
+	SHARED = 0x8000, CHIP_ROM = 0x4000, WINDOW = 0x100000,
 	CHIP_CYCLE = 4,         // of the CPU's: the C76's crystal is 16.9344 MHz, two of its to a cycle
-	VOICE_CYCLES = 384,     // to a sample of the C352, which makes 88200 a second
 	CHIP_FRAME = CPU_HZ / 60,
-	EEPROM_TIME = CPU_HZ / 5000,  // a byte takes 200 us to write
-	RING = 4096, KEPT = 128,
 };
-
-struct Voices {
-	int16_t ring[RING][2];
-	uint32_t made, taken;
-	int32_t half[2];  // the first of two samples, which make one of the SPU's
-	bool hasHalf;
-};
-
-static void voiced(struct Voices* v, int32_t left, int32_t right) {
-	if (!v->hasHalf) {
-		v->half[0] = left, v->half[1] = right;
-		v->hasHalf = true;
-		return;
-	}
-	int16_t* const to = v->ring[v->made++ & (RING - 1)];
-	to[0] = (int16_t) ((v->half[0] + left) >> 1), to[1] = (int16_t) ((v->half[1] + right) >> 1);
-	v->hasHalf = false;
-}
-
-#define C352_NAME(x) boardC352##x
-#define C352_TO struct Voices
-#define C352_OUT(to, fl, fr, rl, rr) ((void) (rl), (void) (rr), voiced(to, fl, fr))  // (the rear's outputs aren't fitted)
-#include "c352.inc"
 
 enum Key { KEY_NONE, KEY_C406, KEY_C409, KEY_C410, KEY_C411, KEY_C430, KEY_C431, KEY_C432, KEY_C442, KEY_C443 };
 enum { PORT_SWITCH, PORT_PLAYER1, PORT_PLAYER2, PORT_PLAYER4, PORT_ADC0, PORTS = PORT_ADC0 + 8 };
 
 struct Sys11 {
 	struct M37702 chip;
-	struct C352 voices;
+	struct NamcoVoices voices;
 	uint8_t shared[SHARED];
-	uint8_t eeprom[EEPROM];
+	struct NamcoEeprom eeprom;
 	int64_t chipAt;    // the CPU's cycle at the C76's cycle 0
-	int64_t voicesAt;  // and at the C352's next sample
 	int64_t beatAt;    // and at the C76's next pair of interrupts, 60 a second
-	int64_t eepromBusy, settingsAt;
-	uint8_t eepromLast;
 	uint8_t bank[8];
 	uint8_t bankOver;  // turns over the banks' numbers, on the later ROM board
 	uint16_t keyIn[3];
 	uint32_t noise;    // what a key chip answers to anything else
-	struct Voices out;
 	// Not in the state:
 	struct M37702Bus bus;
 	uint8_t* chipRom;
-	const uint8_t *banked, *samples;
-	uint32_t bankedSize, samplesSize;
+	const uint8_t* banked;
+	uint32_t bankedSize;
 	enum Key key;
-	bool later, guns, settingsDirty, log;
+	bool later, guns, log;
 	uint32_t held[4];
 	uint8_t analog[8];
 	uint16_t gun[4];
@@ -84,47 +54,11 @@ static int64_t chipNow(const struct Sys11* s) {
 	return s->chipAt + s->chip.clock * CHIP_CYCLE;
 }
 
-static void voicesTo(struct Sys11* s, int64_t now) {
-	int64_t const n = (now - s->voicesAt) / VOICE_CYCLES;
-	if (n <= 0) return;
-	boardC352To(&s->voices, s->samples, s->samplesSize, n, &s->out);
-	boardC352Frame(&s->voices, n);
-	s->voicesAt += n * VOICE_CYCLES;
-}
-
 // --- the controls: a port's bits as they rest, but for those of what's held
-
-static uint32_t heldBit(const struct ArcField* f) {
-	static const uint32_t buttons[6] = { SYS573_BUTTON1, SYS573_BUTTON2, SYS573_BUTTON3, SYS573_BUTTON4, SYS573_BUTTON5, SYS573_BUTTON6 };
-	switch (f->kind) {
-	case ARC_FIELD_UP: return SYS573_UP;
-	case ARC_FIELD_DOWN: return SYS573_DOWN;
-	case ARC_FIELD_LEFT: return SYS573_LEFT;
-	case ARC_FIELD_RIGHT: return SYS573_RIGHT;
-	case ARC_FIELD_BUTTON: return f->number >= 1 && f->number <= 6 ? buttons[f->number - 1] : 0;
-	case ARC_FIELD_START: return SYS573_START;
-	case ARC_FIELD_COIN: return SYS573_COIN;
-	case ARC_FIELD_SERVICE: return SYS573_SERVICE;
-	case ARC_FIELD_TEST: return SYS573_TEST;
-	}
-	return 0;
-}
 
 static uint8_t port(const struct Sys11* s, int n) {
 	static const char* const tags[PORTS] = { "SWITCH", "PLAYER1", "PLAYER2", "PLAYER4", "ADC0", "ADC1", "ADC2", "ADC3", "ADC4", "ADC5", "ADC6", "ADC7" };
-	const struct ArcInputList* list = &arcInputs[arcGame.set->inputs];
-	uint32_t v = 0xFF;
-	for (int i = list->first; i < list->first + list->count; i++) {
-		if (strcmp(arcStrings[arcPorts[i].tag], tags[n])) continue;
-		for (int k = arcPorts[i].first; k < arcPorts[i].first + arcPorts[i].count; k++) {
-			const struct ArcField* f = &arcFields[k];
-			uint32_t at = f->value;
-			if (f->kind == ARC_FIELD_PADDLE || f->kind == ARC_FIELD_PEDAL) at = s->analog[(n - PORT_ADC0) & 7];
-			else if (f->player < 4 && s->held[f->player] & heldBit(f)) at ^= f->mask;
-			v = (v & ~f->mask) | (at & f->mask);
-		}
-	}
-	return (uint8_t) v;
+	return (uint8_t) namcoPort(tags[n], 0xFF, s->held, s->analog[(n - PORT_ADC0) & 7]);
 }
 
 // --- the C76's side
@@ -133,8 +67,7 @@ static uint16_t chipRead(uint32_t a, uint16_t mask) {
 	struct Sys11* s = machine->sys11;
 	(void) mask;
 	if (a >= 0x2000 && a < 0x3000) {
-		voicesTo(s, chipNow(s));
-		return boardC352Read(&s->voices, (a & 0xFFF) >> 1);
+		return namcoVoicesRead(&s->voices, chipNow(s), (a & 0xFFF) >> 1);
 	}
 	switch (a) {
 	case 0x1000: return port(s, PORT_PLAYER4);
@@ -150,8 +83,7 @@ static uint16_t chipRead(uint32_t a, uint16_t mask) {
 static void chipWrite(uint32_t a, uint16_t v, uint16_t mask) {
 	struct Sys11* s = machine->sys11;
 	if (a >= 0x2000 && a < 0x3000) {
-		voicesTo(s, chipNow(s));
-		boardC352Write(&s->voices, (a & 0xFFF) >> 1, v, mask);
+		namcoVoicesWrite(&s->voices, chipNow(s), (a & 0xFFF) >> 1, v, mask);
 	} else if (s->log && a != 0x300000 && a != 0x301000 && a != 0x1000 && a != 0x200000) {
 		fprintf(stderr, "sys11: C76 writes %06x = %04x (%04x) at %02x%04x\n", a, v, mask, s->chip.pg, s->chip.pc);
 	}
@@ -298,8 +230,7 @@ uint16_t sys11Read(struct Psx* p, uint32_t a) {
 	}
 	if (a >= 0x1FA20000 && a < 0x1FA20020) return keyRead(s, a >> 1 & 15);
 	if (a >= 0x1FA30000 && a < 0x1FA31000) {
-		// (while it writes, the byte's top bit reads the other way)
-		return p->cycles < s->eepromBusy ? s->eepromLast ^ 0x80 : s->eeprom[a >> 1 & (EEPROM - 1)];
+		return namcoEepromRead(&s->eeprom, p->cycles, a >> 1);
 	}
 	if (s->log) fprintf(stderr, "sys11: reads %08x at %08x\n", a, p->cpu.pc);
 	return 0xFFFF;
@@ -318,11 +249,7 @@ void sys11Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	} else if (a >= 0x1FA20000 && a < 0x1FA20020) {
 		keyWrite(s, a >> 1 & 15, v);
 	} else if (a >= 0x1FA30000 && a < 0x1FA31000) {
-		if (!(mask & 0xFF) || p->cycles < s->eepromBusy || s->eeprom[a >> 1 & (EEPROM - 1)] == (uint8_t) v) return;
-		s->eeprom[a >> 1 & (EEPROM - 1)] = s->eepromLast = (uint8_t) v;
-		s->eepromBusy = p->cycles + EEPROM_TIME;
-		s->settingsDirty = true;
-		s->settingsAt = p->cycles;
+		if (mask & 0xFF) namcoEepromWrite(&s->eeprom, p->cycles, a >> 1, (uint8_t) v);
 	} else if (s->later && a >= 0x1F080000 && a < 0x1F080004) {
 		s->bankOver = (uint8_t) ((a >> 1 & 1) * 16);
 	} else if (s->log && !(s->guns && a >= 0x1F788000 && a < 0x1F788004) && a != 0x1FB00000 && a != 0x1FBF6000 && a != 0x1F018000) {
@@ -333,17 +260,8 @@ void sys11Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 void sys11Audio(struct Psx* p, int16_t* samples, int n) {
 	struct Sys11* s = p->sys11;
 	chipTo(p, p->cycles);
-	voicesTo(s, p->cycles);
-	struct Voices* const v = &s->out;
-	// (it keeps no more than a few samples behind the SPU's)
-	if (v->made - v->taken > (uint32_t) n + 64) v->taken = v->made - (uint32_t) n;
-	for (int i = 0; i < n * 2 && v->taken != v->made; i += 2) {
-		const int16_t* from = v->ring[v->taken++ & (RING - 1)];
-		for (int k = 0; k < 2; k++) {
-			int const sum = samples[i + k] + from[k];
-			samples[i + k] = (int16_t) (sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum);
-		}
-	}
+	namcoVoicesTo(&s->voices, p->cycles);
+	namcoVoicesMix(&s->voices, samples, n);
 }
 
 void sys11Input(struct Psx* p, int player, uint32_t held) {
@@ -367,14 +285,13 @@ void sys11Reset(struct Psx* p) {
 	memset(s->shared, 0, sizeof s->shared);
 	memset(s->bank, 0, sizeof s->bank);
 	memset(s->keyIn, 0, sizeof s->keyIn);
-	memset(&s->out, 0, sizeof s->out);
 	s->bankOver = 0;
 	s->noise = 1;
-	s->chipAt = s->voicesAt = p->cycles;
+	s->chipAt = p->cycles;
 	s->beatAt = p->cycles + CHIP_FRAME;
-	s->eepromBusy = 0;
+	s->eeprom.busy = 0;
 	boardM37702Power(&s->chip, &s->bus);
-	boardC352Power(&s->voices);
+	namcoVoicesReset(&s->voices, p->cycles);
 }
 
 bool sys11Start(struct Psx* p, char* problem, size_t size) {
@@ -393,7 +310,7 @@ bool sys11Start(struct Psx* p, char* problem, size_t size) {
 	struct Sys11* s = calloc(1, sizeof *s);
 	if (!s) return false;
 	p->sys11 = s;
-	p->board = true;
+	p->board = p->boardHigh = true;
 	if (!(s->chipRom = arcChipFile("namcoc76", 0x399FAAC7, CHIP_ROM))) {
 		sys11Stop(p);
 		snprintf(problem, size, "namcoc76.zip, the program inside its C76, isn't beside it or in the system folder");
@@ -411,9 +328,9 @@ bool sys11Start(struct Psx* p, char* problem, size_t size) {
 		s->banked = banked->data;
 		s->bankedSize = banked->size;
 	}
-	s->samples = samples->data;
-	s->samplesSize = samples->size;
-	memset(s->eeprom, 0xFF, sizeof s->eeprom);
+	s->voices.samples = samples->data;
+	s->voices.size = samples->size;
+	memset(s->eeprom.data, 0xFF, sizeof s->eeprom.data);
 	memset(s->analog, 0x80, sizeof s->analog);
 	s->analog[1] = 0x7F;  // (the pedal, up)
 	s->bus.readOther = chipRead, s->bus.writeOther = chipWrite, s->bus.in = chipIn, s->bus.out = chipOut, s->bus.level = chipLevel;
@@ -438,79 +355,44 @@ void sys11Stop(struct Psx* p) {
 	free(p->sys11->chipRom);
 	free(p->sys11);
 	p->sys11 = NULL;
-	p->board = false;
+	p->board = p->boardHigh = false;
 }
 
 void sys11State(struct Psx* p, struct SaveState* s) {
 	struct Sys11* b = p->sys11;
 	STATE(s, b->chip);
-	STATE(s, b->voices);
+	STATE(s, b->voices.chip);
 	STATE(s, b->shared);
 	STATE(s, b->chipAt);
-	STATE(s, b->voicesAt);
+	STATE(s, b->voices.at);
 	STATE(s, b->beatAt);
-	STATE(s, b->eepromBusy);
-	STATE(s, b->eepromLast);
+	STATE(s, b->eeprom.busy);
+	STATE(s, b->eeprom.last);
 	STATE(s, b->bank);
 	STATE(s, b->bankOver);
 	STATE(s, b->keyIn);
 	STATE(s, b->noise);
-	STATE(s, b->eeprom);
-	// The sound that's made and not yet taken
-	struct { int16_t samples[KEPT][2]; int32_t half[2]; uint32_t count, hasHalf; } left;
-	memset(&left, 0, sizeof left);
-	left.count = b->out.made - b->out.taken < KEPT ? b->out.made - b->out.taken : KEPT;
-	for (uint32_t i = 0; i < left.count; i++) memcpy(left.samples[i], b->out.ring[(b->out.made - left.count + i) & (RING - 1)], 4);
-	memcpy(left.half, b->out.half, sizeof left.half);
-	left.hasHalf = b->out.hasHalf;
-	STATE(s, left);
+	STATE(s, b->eeprom.data);
+	namcoVoicesKept(&b->voices, s);
 	if (!s->load || !s->data) return;
-	b->out.taken = 0;
-	b->out.made = left.count < KEPT ? left.count : KEPT;
-	memcpy(b->out.ring, left.samples, sizeof left.samples);
-	for (int k = 0; k < 2; k++) b->out.half[k] = (int32_t) stateClamp(left.half[k], -32768, 32767);
-	b->out.hasHalf = left.hasHalf != 0;
 	boardM37702Loaded(&b->chip);
-	boardC352Loaded(&b->voices);
-	// (the C76 ends its instruction, and the C352 is with it: both can be a little ahead)
+	namcoVoicesLoaded(&b->voices, p->cycles);
+	namcoEepromLoaded(&b->eeprom, p->cycles);
+	// (the C76 ends its instruction: it can be a little ahead)
 	b->chipAt = stateClamp(b->chipAt, p->cycles - ((int64_t) CHIP_CYCLE << 22), p->cycles + CHIP_FRAME);
-	b->voicesAt = stateClamp(b->voicesAt, p->cycles - CPU_HZ, p->cycles + CHIP_FRAME);
 	b->beatAt = stateClamp(b->beatAt, p->cycles - CHIP_FRAME, p->cycles + CHIP_FRAME);
-	b->eepromBusy = stateClamp(b->eepromBusy, 0, p->cycles + EEPROM_TIME);
 	b->bankOver &= 16;
 	for (int i = 0; i < 8; i++) b->bank[i] &= 31;
 }
 
 // --- its file
 
-struct Settings11 {
-	char magic[8], set[16];
-	uint8_t eeprom[EEPROM];
-};
-
 int64_t sys11SettingsDirty(const struct Psx* p) {
-	return p->sys11->settingsDirty ? p->cycles - p->sys11->settingsAt + 1 : 0;
+	return namcoEepromDirty(&p->sys11->eeprom, p->cycles);
 }
-
 bool sys11SaveSettings(struct Psx* p, const char* path) {
-	struct Settings11 k = { .magic = "NS11SET" };
-	snprintf(k.set, sizeof k.set, "%s", arcGame.set->name);
-	memcpy(k.eeprom, p->sys11->eeprom, EEPROM);
-	char beside[4096];
-	FILE* f = arcFileBegin(path, beside, sizeof beside);
-	if (!f || !arcFileFinish(f, fwrite(&k, sizeof k, 1, f) == 1, beside, path)) return false;
-	p->sys11->settingsDirty = false;
-	return true;
+	return namcoEepromSave(&p->sys11->eeprom, "NS11SET", path);
 }
-
 bool sys11LoadSettings(struct Psx* p, const char* path) {
-	struct Settings11 k;
-	FILE* f = arqFopen(path, "rb");
-	if (!f) return false;
-	bool const good = fread(&k, sizeof k, 1, f) == 1 && !memcmp(k.magic, "NS11SET", 8) && !strncmp(k.set, arcGame.set->name, sizeof k.set);
-	fclose(f);
-	if (!good) return false;
-	memcpy(p->sys11->eeprom, k.eeprom, EEPROM);
-	p->sys11->settingsDirty = false;
-	return true;
+	return namcoEepromLoad(&p->sys11->eeprom, "NS11SET", path);
 }

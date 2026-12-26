@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "psx.h"
+#include "arcade/namcos12.h"
 #include "arcade/sys573.h"
 
 // The seven DMA channels: 0 MDEC in, 1 MDEC out, 2 GPU, 3 CD-ROM, 4 SPU, 5 expansion, 6 ordering
@@ -48,6 +49,7 @@ static uint32_t deviceRead(struct Psx* p, int channel) {
 	case GPU: return gpuRead(p, 0x1F801810);
 	case CDROM: return cdromDmaRead(p);
 	case SPU: return spuDmaRead(p);
+	case PIO: if (p->sys12) return sys12DmaWord(p); break;
 	}
 	return 0xFFFFFFFF;
 }
@@ -165,6 +167,7 @@ static void run(struct Psx* p, int channel) {
 		psxSchedule(p, p->cycles + 128);
 		return;
 	} else {
+		if (channel == PIO && p->sys12 && !toDevice) sys12DmaStart(p);
 		uint32_t count;
 		if (sync == 0) {
 			count = d->bcr[channel] & 0xFFFF;
@@ -333,8 +336,9 @@ static void maybeStart(struct Psx* p, int channel) {
 		// A write while the transfer runs only updates the register; the transfer goes on.
 		return;
 	}
-	// Sync mode 0 starts on the trigger, or for the GPU on its DMA request (ps1-tests dma/chopping)
-	if ((chcr >> 9 & 3) == 0 && !(chcr & 0x10000000) && !(channel == GPU && p->gpu.dmaControl)) {
+	// Sync mode 0 starts on the trigger, or for the GPU on its DMA request (ps1-tests dma/chopping), as for System 12's
+	// ROMs, which always ask
+	if ((chcr >> 9 & 3) == 0 && !(chcr & 0x10000000) && !(channel == GPU && p->gpu.dmaControl) && !(channel == PIO && p->sys12)) {
 		return;
 	}
 	run(p, channel);

@@ -4,6 +4,7 @@
 #include "arcade/board.h"
 
 #include "arcade/namcos11.h"
+#include "arcade/namcos12.h"
 #include "arcade/sets.h"
 #include "arcade/sys573.h"
 #include "psx.h"
@@ -14,6 +15,7 @@ bool boardStart(struct Psx* p, char* problem, size_t size) {
 	switch (arcGame.set->board) {
 	case ARC_BOARD_SYS573: return sys573Start(p, problem, size);
 	case ARC_BOARD_NAMCOS11: return sys11Start(p, problem, size);
+	case ARC_BOARD_NAMCOS12: return sys12Start(p, problem, size);
 	}
 	snprintf(problem, size, "its board isn't emulated");
 	return false;
@@ -22,30 +24,43 @@ bool boardStart(struct Psx* p, char* problem, size_t size) {
 void boardStop(struct Psx* p) {
 	sys573Stop(p);
 	sys11Stop(p);
+	sys12Stop(p);
 }
 void boardReset(struct Psx* p) {
-	if (p->sys11) sys11Reset(p); else sys573Reset(p);
+	if (p->sys12) sys12Reset(p); else if (p->sys11) sys11Reset(p); else sys573Reset(p);
 }
 void boardState(struct Psx* p, struct SaveState* s) {
-	if (p->sys11) sys11State(p, s); else sys573State(p, s);
+	if (p->sys12) sys12State(p, s); else if (p->sys11) sys11State(p, s); else sys573State(p, s);
 }
 void boardRun(struct Psx* p) {
-	if (p->sys11) sys11Run(p); else sys573Run(p);
+	if (p->sys12) sys12Run(p); else if (p->sys11) sys11Run(p); else sys573Run(p);
+}
+void boardVblank(struct Psx* p, bool in) {
+	if (p->sys12) sys12Vblank(p, in);
+}
+void boardClock(struct Psx* p, int64_t now) {
+	if (p->sys12) sys12Clock(p, now); else if (p->sys573) sys573Clock(p, now);
 }
 uint16_t boardIn(struct Psx* p, uint32_t a) {
-	return p->sys11 ? sys11Read(p, a) : sys573Read(p, a);
+	return p->sys12 ? sys12Read(p, a) : p->sys11 ? sys11Read(p, a) : sys573Read(p, a);
 }
 void boardOut(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
-	if (p->sys11) sys11Write(p, a, v, mask); else sys573Write(p, a, v, mask);
+	if (p->sys12) sys12Write(p, a, v, mask); else if (p->sys11) sys11Write(p, a, v, mask); else sys573Write(p, a, v, mask);
 }
 void boardAudio(struct Psx* p, int16_t* samples, int n) {
-	if (p->sys11) sys11Audio(p, samples, n); else sys573Audio(p, samples, n);
+	if (p->sys12) sys12Audio(p, samples, n); else if (p->sys11) sys11Audio(p, samples, n); else sys573Audio(p, samples, n);
 }
 void boardInput(struct Psx* p, int player, uint32_t held) {
-	if (p->sys11) sys11Input(p, player, held); else sys573Input(p, player, held);
+	if (p->sys12) sys12Input(p, player, held); else if (p->sys11) sys11Input(p, player, held); else sys573Input(p, player, held);
 }
 void boardAnalog(struct Psx* p, int channel, uint8_t value) {
-	if (p->sys11) sys11Analog(p, channel, value); else sys573Analog(p, channel, value);
+	if (p->sys11) sys11Analog(p, channel, value); else if (p->sys573) sys573Analog(p, channel, value);
+}
+bool boardHasGuns(const struct Psx* p) {
+	return p->sys12 ? sys12HasGuns(p) : p->sys11 && sys11HasGuns(p);
+}
+void boardGun(struct Psx* p, int player, float x, float y) {
+	if (p->sys12) sys12Gun(p, player, x, y); else if (p->sys11) sys11Gun(p, player, x, y);
 }
 bool boardDisc(struct Psx* p, int n) {
 	return p->sys573 && sys573Disc(p, n);
@@ -57,13 +72,13 @@ bool boardCards(const struct Psx* p) {
 	return p->sys573 && sys573Cards(p);
 }
 int64_t boardSettingsDirty(const struct Psx* p) {
-	return p->sys11 ? sys11SettingsDirty(p) : sys573SettingsDirty(p);
+	return p->sys12 ? sys12SettingsDirty(p) : p->sys11 ? sys11SettingsDirty(p) : sys573SettingsDirty(p);
 }
 bool boardSaveSettings(struct Psx* p, const char* path) {
-	return p->sys11 ? sys11SaveSettings(p, path) : sys573SaveSettings(p, path);
+	return p->sys12 ? sys12SaveSettings(p, path) : p->sys11 ? sys11SaveSettings(p, path) : sys573SaveSettings(p, path);
 }
 bool boardLoadSettings(struct Psx* p, const char* path) {
-	return p->sys11 ? sys11LoadSettings(p, path) : sys573LoadSettings(p, path);
+	return p->sys12 ? sys12LoadSettings(p, path) : p->sys11 ? sys11LoadSettings(p, path) : sys573LoadSettings(p, path);
 }
 int64_t boardFlashDirty(const struct Psx* p) {
 	return p->sys573 ? sys573FlashDirty(p) : 0;

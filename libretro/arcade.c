@@ -57,7 +57,7 @@ bool arcadeLoad(struct Psx* p, const char* path, retro_environment_t environment
 		boardLoadSettings(p, settingsPath);
 		boardLoadFlash(p, flashPath);
 	}
-	if (p->sys573) sys573Clock(p, localTime());
+	boardClock(p, localTime());
 	if (p->sys573 && sys573Blank(p) && arcGame.discCount) {
 		snprintf(text, size, "First start: the game installs itself from its disc, which takes a few minutes. Press the test switch (R3) when it asks, and Restart when it says to turn the power off");
 	}
@@ -184,12 +184,12 @@ static bool gun(struct Psx* p, retro_input_state_t state, unsigned port) {
 		aim[port][0] = ((float) atX + 32768) / 65535, aim[port][1] = ((float) atY + 32768) / 65535;
 	}
 	for (int k = 0; k < 2; k++) aim[port][k] = aim[port][k] < 0 ? 0 : aim[port][k] > 1 ? 1 : aim[port][k];
-	sys11Gun(p, (int) port, aim[port][0], aim[port][1]);
+	boardGun(p, (int) port, aim[port][0], aim[port][1]);
 	return state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
 }
 
 void arcadeInput(struct Psx* p, retro_input_state_t state) {
-	bool const guns = p->sys11 && sys11HasGuns(p);
+	bool const guns = boardHasGuns(p);
 	for (unsigned port = 0; port < 4; port++) {
 		uint32_t held = 0;
 		for (int i = 0; i < 10; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, buttonIds[i])) held |= buttonBits[i];

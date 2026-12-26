@@ -182,7 +182,7 @@ uint32_t busRead32(struct Psx* p, uint32_t address) {
 		if (p->board) return boardRead(p, a, 4);
 		return 0xFFFFFFFF;
 	}
-	if (p->sys11 && a >= 0x1FA00000 && a < 0x1FC00000) return boardRead(p, a, 4);
+	if (p->boardHigh && a >= 0x1FA00000 && a < 0x1FC00000) return boardRead(p, a, 4);
 	return 0;
 }
 
@@ -206,7 +206,7 @@ uint16_t busRead16(struct Psx* p, uint32_t address) {
 		if (p->board) return boardRead(p, a, 2);
 		return 0xFFFF;
 	}
-	if (p->sys11 && a >= 0x1FA00000 && a < 0x1FC00000) return boardRead(p, a, 2);
+	if (p->boardHigh && a >= 0x1FA00000 && a < 0x1FC00000) return boardRead(p, a, 2);
 	return 0;
 }
 
@@ -226,7 +226,7 @@ uint8_t busRead8(struct Psx* p, uint32_t address) {
 		if (p->board) return boardRead(p, a, 1);
 		return 0xFF;
 	}
-	if (p->sys11 && a >= 0x1FA00000 && a < 0x1FC00000) return boardRead(p, a, 1);
+	if (p->boardHigh && a >= 0x1FA00000 && a < 0x1FC00000) return boardRead(p, a, 1);
 	return 0;
 }
 
@@ -238,7 +238,7 @@ void busWrite32(struct Psx* p, uint32_t address, uint32_t value) {
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 4);
-	} else if (p->board && ((a >= 0x1F000000 && a < 0x1F800000) || (p->sys11 && a >= 0x1FA00000 && a < 0x1FC00000))) {
+	} else if (p->board && ((a >= 0x1F000000 && a < 0x1F800000) || (p->boardHigh && a >= 0x1FA00000 && a < 0x1FC00000))) {
 		boardWrite(p, a, value, 4);
 	} else if (a == 0xFFFE0130) {
 		uint32_t old = p->cpu.biu;
@@ -264,7 +264,7 @@ void busWrite16(struct Psx* p, uint32_t address, uint32_t value) {
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 2);
-	} else if (p->board && ((a >= 0x1F000000 && a < 0x1F800000) || (p->sys11 && a >= 0x1FA00000 && a < 0x1FC00000))) {
+	} else if (p->board && ((a >= 0x1F000000 && a < 0x1F800000) || (p->boardHigh && a >= 0x1FA00000 && a < 0x1FC00000))) {
 		boardWrite(p, a, value, 2);
 	}
 }
@@ -277,7 +277,7 @@ void busWrite8(struct Psx* p, uint32_t address, uint32_t value) {
 		psxCodeWrite(p, a);
 	} else if (a >= 0x1F801000 && a < 0x1F803000) {
 		ioWrite(p, a, value, 1);
-	} else if (p->board && ((a >= 0x1F000000 && a < 0x1F800000) || (p->sys11 && a >= 0x1FA00000 && a < 0x1FC00000))) {
+	} else if (p->board && ((a >= 0x1F000000 && a < 0x1F800000) || (p->boardHigh && a >= 0x1FA00000 && a < 0x1FC00000))) {
 		boardWrite(p, a, value, 1);
 	}
 }
