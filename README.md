@@ -75,7 +75,7 @@ stand-in is used. Some of Taito's start in their test menu the first
 time, as their settings are empty: choose EXIT there, and wait for the board to restart. Acclaim's `jdredd` and Atari's
 `primrag2` run from a hard disk: put its `.chd` in a folder with the set's name beside the zip. What they write to it goes to the settings' file, not
 to the disk's. The first time, `jdredd` says its settings can't be read: press START.
-It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex`, `bam2` and `beastrzrb` aren't there yet.
+It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex` runs from its ROMs, with its own sound board. `bam2` and `beastrzrb` aren't there yet.
 
 Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and
