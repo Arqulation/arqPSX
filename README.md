@@ -81,7 +81,8 @@ Taito's G-NET runs from its card: open the CHD in the folder with the set's name
 that folder or in the system folder. The first time, the game copies itself from the card into the board's flash, for a minute or two; that's kept
 in `<set>.flash`, and the settings in `<set>.nv`. The board and its flash are arqPSX's own, from MAME's descriptions; the sound board's chips are
 Arqulators' shared ones, after MAME's. The wheel is the left stick, its trigger R2 (and L2 the other way), and a handle is its player's left stick. The first time, the two games with
-a wheel ask for its range: press Start, move the wheel and the trigger as far as they go both ways, and press Start again.
+a wheel ask for its range: press Start, move the wheel and the trigger as far as they go both ways, press Start twice, and choose EXIT
+with the wheel.
 A mahjong cabinet's panel is on the keyboard (A to N, Left Ctrl for Kan, Left Alt for Pon, Space for Chi, Left Shift for Reach, Z for Ron), and on
 the pad: left and right go along the keys, B presses the one shown, A is Ron, Y Chi, X Pon, L Kan and R Reach.
 
