@@ -22,7 +22,13 @@ MAME = "0.289"
 # The boards: arqPSX's name for each (enum ArcBoardId) and the MAME files that list its sets.
 DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
            ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"]),
-           ("TWINKLE", ["src/mame/konami/twinkle.cpp"])]
+           ("TWINKLE", ["src/mame/konami/twinkle.cpp"]), ("ZN", ["src/mame/sony/taitogn.cpp"])]
+
+# Lists of inputs that several drivers share.
+SHARED_INPUTS = ["src/mame/shared/mahjong.cpp"]
+
+# A mahjong panel's keys, in enum ArcKey's order.
+MAHJONG = list("ABCDEFGHIJKLMN") + ["KAN", "PON", "CHI", "REACH", "RON"]
 
 # How each load macro spreads a file: bytes at a time, reversed or not, bytes passed over after each group.
 LOADS = {
@@ -41,7 +47,7 @@ KINDS = {
 	"JOYSTICKLEFT_UP": "UP", "JOYSTICKLEFT_DOWN": "DOWN", "JOYSTICKLEFT_LEFT": "LEFT", "JOYSTICKLEFT_RIGHT": "RIGHT",
 	"JOYSTICKRIGHT_UP": "UP2", "JOYSTICKRIGHT_DOWN": "DOWN2", "JOYSTICKRIGHT_LEFT": "LEFT2", "JOYSTICKRIGHT_RIGHT": "RIGHT2",
 	"AD_STICK_X": "STICK_X", "AD_STICK_Y": "STICK_Y", "LIGHTGUN_X": "GUN_X", "LIGHTGUN_Y": "GUN_Y", "MOUSE_X": "MOUSE_X",
-	"MOUSE_Y": "MOUSE_Y", "PADDLE": "PADDLE", "PEDAL": "PEDAL", "TRACKBALL_X": "TRACKBALL_X", "TRACKBALL_Y": "TRACKBALL_Y",
+	"MOUSE_Y": "MOUSE_Y", "PADDLE": "PADDLE", "PADDLE_V": "TRIGGER", "PEDAL": "PEDAL", "TRACKBALL_X": "TRACKBALL_X", "TRACKBALL_Y": "TRACKBALL_Y",
 }
 ROTATIONS = {"ROT0": 0, "ROT90": 3, "ROT180": 2, "ROT270": 1}
 
@@ -222,7 +228,7 @@ def ports_of(name, blocks, macros, constants):
 	target = None  # what a PORT_CONDITION applies to: a field or one of its settings
 	for macro, args in calls(blocks[name], macros):
 		if macro == "PORT_INCLUDE":
-			have = ports_of(args[0], blocks, macros, constants)
+			have.update(ports_of(args[0], blocks, macros, constants))
 		elif macro in ("PORT_START", "PORT_MODIFY"):
 			port = text_of(args[0])
 			if macro == "PORT_START":
@@ -232,6 +238,11 @@ def ports_of(name, blocks, macros, constants):
 			if word == "START":  # (whose it is comes in a PORT_PLAYER)
 				word = "START1"
 			m = re.fullmatch(r"(BUTTON|START|COIN|SERVICE)(\d+)", word)
+			key = word[8:] if word.startswith("MAHJONG_") else None
+			if key in MAHJONG:
+				put(mask, rest_of(mask, args[1]), "KEY", MAHJONG.index(key))
+				target = dip
+				continue
 			if not m and word not in KINDS:
 				sys.exit("mksets: a kind of input it doesn't know: " + word)
 			put(mask, rest_of(mask, args[1]), m.group(1) if m else KINDS[word], int(m.group(2)) if m else 0)
@@ -317,6 +328,8 @@ def main():
 			body = re.sub(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", "", text, flags=re.M)
 			for _ in range(3):
 				body = re.sub(r"\b(%s)\b" % "|".join(plain) if plain else r"(?!x)x", lambda m: plain[m.group(1)], body)
+			for shared in SHARED_INPUTS:
+				body += without_comments(open("%s/%s" % (sys.argv[1], shared), encoding="utf-8").read()) if "mahjong_matrix" in body else ""
 			lists = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\s*\(\s*(\w+)\s*\)(.*?)\bROM_END\b", body, re.S)}
 			blocks = {m.group(1): m.group(2) for m in re.finditer(r"INPUT_PORTS_START\s*\(\s*(\w+)\s*\)(.*?)\bINPUT_PORTS_END\b", body, re.S)}
 			for m in re.finditer(r"^(GAMEL?|CONS)\(", body, re.M):

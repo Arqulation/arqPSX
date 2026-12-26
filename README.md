@@ -77,6 +77,14 @@ time, as their settings are empty: choose EXIT there, and wait for the board to 
 to the disk's. The first time, `jdredd` says its settings can't be read: press START.
 It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex` runs from its ROMs, with its own sound board. `bam2` and `beastrzrb` aren't there yet.
 
+Taito's G-NET runs from its card: open the CHD in the folder with the set's name, with `coh3002t.zip` (or `coh1002t.zip` for the oldest) beside
+that folder or in the system folder. The first time, the game copies itself from the card into the board's flash, for a minute or two; that's kept
+in `<set>.flash`, and the settings in `<set>.nv`. The board and its flash are arqPSX's own, from MAME's descriptions; the sound board's chips are
+Arqulators' shared ones, after MAME's. The wheel is the left stick, its trigger R2 (and L2 the other way), and a handle is its player's left stick. The first time, the two games with
+a wheel ask for its range: press Start, move the wheel and the trigger as far as they go both ways, and press Start again.
+A mahjong cabinet's panel is on the keyboard (A to N, Left Ctrl for Kan, Left Alt for Pon, Space for Chi, Left Shift for Reach, Z for Ron), and on
+the pad: left and right go along the keys, B presses the one shown, A is Ron, Y Chi, X Pon, L Kan and R Reach.
+
 Konami's Twinkle runs from the set's zip with, in a folder of the set's name beside it, the CHDs of its program's CD-ROM
 and of its sound board's hard disk (a clone takes its parent's disk from the parent's folder); a set with no zip of its own is opened
 by its CHD. `gq863.zip`, the board's BIOS, goes beside them or in the system folder. The keys are the buttons, and the turntable is

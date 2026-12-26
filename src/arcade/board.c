@@ -63,7 +63,8 @@ void boardInput(struct Psx* p, int player, uint32_t held) {
 	if (p->twinkle) twinkleInput(p, player, held); else if (p->zn) znInput(p, player, held); else if (p->sys12) sys12Input(p, player, held); else if (p->sys11) sys11Input(p, player, held); else sys573Input(p, player, held);
 }
 void boardAnalog(struct Psx* p, int channel, uint16_t value) {
-	if (p->sys12) sys12Analog(p, channel, value);
+	if (p->zn) znAnalog(p, channel, (uint8_t) value);
+	else if (p->sys12) sys12Analog(p, channel, value);
 	else if (p->sys11) sys11Analog(p, channel, (uint8_t) value);
 	else if (p->sys573) sys573Analog(p, channel, (uint8_t) value);
 }
@@ -92,11 +93,11 @@ bool boardLoadSettings(struct Psx* p, const char* path) {
 	return p->twinkle ? twinkleLoadSettings(p, path) : p->zn ? znLoadSettings(p, path) : p->sys12 ? sys12LoadSettings(p, path) : p->sys11 ? sys11LoadSettings(p, path) : sys573LoadSettings(p, path);
 }
 int64_t boardFlashDirty(const struct Psx* p) {
-	return p->sys573 ? sys573FlashDirty(p) : 0;
+	return p->sys573 ? sys573FlashDirty(p) : p->zn ? znFlashDirty(p) : 0;
 }
 bool boardSaveFlash(struct Psx* p, const char* path) {
-	return p->sys573 && sys573SaveFlash(p, path);
+	return p->zn ? znSaveFlash(p, path) : p->sys573 && sys573SaveFlash(p, path);
 }
 bool boardLoadFlash(struct Psx* p, const char* path) {
-	return p->sys573 && sys573LoadFlash(p, path);
+	return p->zn ? znLoadFlash(p, path) : p->sys573 && sys573LoadFlash(p, path);
 }

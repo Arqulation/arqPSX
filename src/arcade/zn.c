@@ -4,6 +4,7 @@
 #include "arcade/zn.h"
 
 #include "arcade/files.h"
+#include "arcade/gnet.h"
 #include "arcade/namco.h"
 #include "arcade/sets.h"
 #include "arcade/zn68k.h"
@@ -27,7 +28,7 @@ enum {
 	FRAM = 0x200, SRAM = 0x8000,
 };
 
-enum Maker { TECMO, CAPCOM, TAITO_FM, TAITO_ZOOM, RAIZING, ATLUS, VIDEO_SYSTEM, ACCLAIM, ATARI };  // (Taito's FX-1A and FX-1B)
+enum Maker { TECMO, CAPCOM, TAITO_FM, TAITO_ZOOM, RAIZING, ATLUS, VIDEO_SYSTEM, ACCLAIM, ATARI, TAITO_GNET };  // (Taito's FX-1A and FX-1B)
 
 struct Key {
 	uint8_t boxes[8][8];  // for each bit of a byte, what each bit of the state turns into when a 0 comes in
@@ -45,6 +46,7 @@ struct Zn {
 	struct Zn68k* m68k;
 	struct ZnFifo* fifo;
 	struct ZnDisk* disk;
+	struct Gnet* gnet;
 	struct ZnRax* rax;       // (Acclaim's with ROMs, which has banks and an SRAM too)
 	bool diskIrq, guns, vblank;
 	uint32_t diskRises;
@@ -59,6 +61,9 @@ struct Zn {
 	int64_t framAt;      // when it changed, if it has since it was kept
 	bool framDirty;
 	uint32_t held[4];
+	uint8_t analog[4];
+	bool hasPanel;
+	struct ZnPanel panel;
 	uint32_t bank;
 	int64_t fedAt;  // when the watchdog on Taito's last was: a fall of the bank's bit 5
 	uint8_t select, coins;
@@ -67,7 +72,7 @@ struct Zn {
 };
 
 static bool taito(const struct Zn* s) {
-	return s->maker == TAITO_FM || s->maker == TAITO_ZOOM;
+	return s->maker == TAITO_FM || s->maker == TAITO_ZOOM || s->maker == TAITO_GNET;
 }
 
 // --- the security chips
@@ -138,8 +143,12 @@ int znSerial(struct Psx* p, uint8_t in, uint8_t* out) {
 		s->send[0] = (uint8_t) (s->count << 4 | (namcoPort("DSW", 0xFF, s->held, 0) & 15));
 		if (s->select & SELECT_ANALOG) {
 			memset(s->send + 1, 0xFF, 8);
-			s->send[1] = (uint8_t) namcoPort("ANALOG1", 0xFF, s->held, 0xFF);
-			s->send[2] = (uint8_t) namcoPort("ANALOG2", 0xFF, s->held, 0xFF);
+			s->send[1] = (uint8_t) namcoPort("ANALOG1", 0xFF, s->held, s->analog[0]);
+			s->send[2] = (uint8_t) namcoPort("ANALOG2", 0xFF, s->held, s->analog[1]);
+		} else if (s->select & SELECT_BALL) {  // (how far each has gone since, in 12 bits; the second handle's gear is the smaller)
+			int const x = s->analog[2] - 0x80, y = (s->analog[3] - 0x80) * -193 / 256;
+			s->send[1] = (uint8_t) x, s->send[3] = (uint8_t) y;
+			s->send[2] = (uint8_t) ((x >> 8 & 15) | (y >> 4 & 0xF0));
 		}
 	}
 	*out &= s->at <= s->count && s->at < sizeof s->send ? s->send[s->at] : 0;
@@ -172,6 +181,31 @@ bool znDmaRead(struct Psx* p, uint32_t address, uint32_t words) {
 	return true;
 }
 
+void znAnalog(struct Psx* p, int channel, uint8_t value) {
+	if (channel >= 1 && channel <= 4) p->zn->analog[channel - 1] = value;
+}
+
+struct ZnPanel* znPanel(struct Psx* p) {
+	return p->zn && p->zn->hasPanel ? &p->zn->panel : NULL;
+}
+// Its rows are chosen with four of the lines that the coin counters are on
+static uint8_t panelRead(const struct Zn* s) {
+	static const struct { uint8_t line; const char* tag; } rows[4] = { { 4, "KEY0" }, { 8, "KEY1" }, { 0x40, "KEY2" }, { 0x80, "KEY3" } };
+	const struct ArcInputList* const list = &arcInputs[arcGame.set->inputs];
+	uint8_t v = 0xFF;
+	for (int n = 0; n < 4; n++) {
+		if (!(s->coins & rows[n].line)) continue;
+		v &= (uint8_t) namcoPort(rows[n].tag, 0xFF, s->held, 0);
+		for (int i = list->first; i < list->first + list->count; i++) {
+			if (strcmp(arcStrings[arcPorts[i].tag], rows[n].tag)) continue;
+			for (int k = arcPorts[i].first; k < arcPorts[i].first + arcPorts[i].count; k++) {
+				if (arcFields[k].kind == ARC_FIELD_KEY && s->panel.keys >> arcFields[k].number & 1) v &= (uint8_t) ~arcFields[k].mask;
+			}
+		}
+	}
+	return v;
+}
+
 bool znHasGuns(const struct Psx* p) {
 	return p->zn->guns;
 }
@@ -200,6 +234,7 @@ void znUnseen(struct Psx* p) {
 uint16_t znRead(struct Psx* p, uint32_t a) {
 	static const char* const ports[8] = { "P1", "P2", "SERVICE", "SYSTEM", "P3", "P4" };
 	struct Zn* s = p->zn;
+	if (s->gnet && gnetOurs(a)) return gnetRead(s->gnet, p->cycles, a, p->boardLanes);
 	if (s->disk && zndOurs(s->disk, a)) {
 		uint16_t const v = zndRead(s->disk, p->cycles, a, p->boardLanes);
 		diskMoved(p);
@@ -241,14 +276,17 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 	if (s->fifo && a == 0x1FB00002) return (uint16_t) (znoStatus(s->fifo, p->cycles) << 8 | 0xFF);
 	if (s->maker == TAITO_ZOOM && a >= 0x1FB00000 && a < 0x1FB00400) return s->fram[a >> 1 & (FRAM - 1)];
 	if (s->zoom && a >= 0x1FBE0000 && a < 0x1FBE0200) return znzRead(s->zoom, p->cycles, (uint8_t) (a >> 1));
-	if (s->maker == TAITO_ZOOM && a == 0x1FBC0000) return 0;
+	if ((s->zoom || s->gnet) && a == 0x1FBC0000) return 0;
 	switch (a) {
 	case 0x1FB40010: if (s->maker == CAPCOM) return (uint16_t) namcoPort("KICK1", 0xFF, s->held, 0); break;
 	case 0x1FB40020: if (s->maker == CAPCOM) return (uint16_t) namcoPort("KICK2", 0xFF, s->held, 0); break;
 	case 0x1FA00200:
 		if (s->guns) return (uint16_t) ((namcoPort("SERVICE", 0xFF, s->held, 0) & ~8u) | (s->gun ? 0 : 8));
 		return (uint16_t) namcoPort("SERVICE", 0xFF, s->held, 0);
-	case 0x1FA00000: case 0x1FA00100: case 0x1FA00300: case 0x1FA10000: case 0x1FA10100:
+	case 0x1FA10100:
+		if (s->hasPanel) return panelRead(s);
+		return (uint16_t) namcoPort("P4", 0xFF, s->held, 0);
+	case 0x1FA00000: case 0x1FA00100: case 0x1FA00300: case 0x1FA10000:
 		return (uint16_t) namcoPort(ports[(a >> 14 & 4) | (a >> 8 & 3)], 0xFF, s->held, 0);
 	// (the board's own number, 1; 2 MB of VRAM or 1; and 4 MB of RAM)
 	case 0x1FA10200: return 0x61 | (p->gpu.rowMask == 1023 ? 8 : 0);
@@ -262,6 +300,15 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	struct Zn* s = p->zn;
 	if (s->maker == ATARI && a >= 0x1F000000 && a < 0x1F000004) s->fedAt = p->cycles;
+	if (s->gnet && gnetOurs(a)) {
+		gnetWrite(s->gnet, p->cycles, a, v, mask);
+		if (a != 0x1FB40000 || !(mask & 0xFF)) return;
+		if (s->bank & 0x20 && !(v & 0x20)) s->fedAt = p->cycles;
+		if (s->zoom && s->bank & 0x10 && !(v & 0x10)) gnetReadable(s->gnet);
+		if (s->zoom) znzHold(s->zoom, p->cycles, v & 0x10);
+		s->bank = v & 0xFF;
+		return;
+	}
 	if (s->disk && zndOurs(s->disk, a)) {
 		zndWrite(s->disk, p->cycles, a, v, mask);
 		diskMoved(p);
@@ -334,6 +381,7 @@ void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 bool znExpired(const struct Psx* p) {
 	// (a DS1232 waits 250 to 1200 ms, 600 as a rule, and the BIOS needs longer than that to test itself)
 	// (the faster modes let four times as long go by, for a CPU set slower than it is)
+	if (p->zn->gnet && gnetWritten(p->zn->gnet, p->cycles)) return true;
 	if (p->zn->maker == ATARI) return p->cycles - p->zn->fedAt > (p->mode == MODE_EXACT ? ATARI_WATCHDOG : 4 * (int64_t) ATARI_WATCHDOG);
 	// (Fast's CPU takes longer over tight loops than the real one: loading that needs 3.3 s in Exact needs 5.8)
 	return taito(p->zn) && p->cycles - p->zn->fedAt > (p->mode == MODE_FAST ? 2 * WATCHDOG_TIME : WATCHDOG_TIME);
@@ -369,7 +417,7 @@ void znInput(struct Psx* p, int player, uint32_t held) {
 
 void znReset(struct Psx* p) {
 	struct Zn* s = p->zn;
-	s->bank = 0;
+	s->bank = s->gnet ? 0x10 : 0;
 	s->fedAt = p->cycles;
 	s->select = s->coins = s->at = s->count = 0;
 	for (int i = 0; i < 2; i++) s->keys[i].state = 0xFC;
@@ -380,6 +428,7 @@ void znReset(struct Psx* p) {
 	if (s->m68k) zn6Reset(s->m68k, p->cycles);
 	if (s->fifo) znoReset(s->fifo, p->cycles);
 	if (s->disk) zndReset(s->disk, p->cycles);
+	if (s->gnet) gnetReset(s->gnet, p->cycles);
 	if (s->rax) znrReset(s->rax, p->cycles);
 	s->windows[0] = s->windows[1] = 0;
 	s->diskIrq = false;
@@ -391,7 +440,8 @@ void znReset(struct Psx* p) {
 bool znStart(struct Psx* p, char* problem, size_t size) {
 	const struct ArcMemory *program = arcMemory("maincpu:rom"), *banked = arcMemory("bankedroms");
 	if (!banked) banked = arcMemory("roms");  // (Atari's)
-	if (!program || !program->size || !banked || !banked->size) {
+	bool const isGnet = arcMemory("firm") != NULL;
+	if (!program || !program->size || (!isGnet && (!banked || !banked->size))) {
 		snprintf(problem, size, "it has no program");
 		return false;
 	}
@@ -401,6 +451,8 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 		{ "coh1000ta", TAITO_FM, 1, 100 }, { "coh1000tb", TAITO_ZOOM, 1, 100 }, { "coh1002tb", TAITO_ZOOM, 2, 100 },
 		{ "coh1002e", RAIZING, 2, 100 }, { "coh1001l", ATLUS, 2, 100 }, { "coh1002v", VIDEO_SYSTEM, 2, 100 },
 		{ "jdredd", ACCLAIM, 2, 100 }, { "nbajamex", ACCLAIM, 2, 100 }, { "coh1000w", ATARI, 2, 100 },
+		{ "coh1002t", TAITO_GNET, 2, 100 }, { "mawasunda", TAITO_GNET, 2, 100 }, { "coh3002t", TAITO_GNET, 2, 148 },
+		{ "coh3002t_t1", TAITO_GNET, 2, 148 }, { "coh3002t_t2", TAITO_GNET, 2, 148 }, { "coh3002t_cf", TAITO_GNET, 2, 148 }, { "coh3002t_bl", TAITO_GNET, 2, 148 },
 	};
 	size_t kind = 0;
 	while (kind < sizeof machines / sizeof *machines && strcmp(arcGame.set->machine, machines[kind].machine)) kind++;
@@ -413,7 +465,7 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 	p->zn = s;
 	p->board = p->boardHigh = true;
 	s->maker = machines[kind].maker;
-	s->banked = banked->data, s->bankedSize = banked->size;
+	if (!isGnet) s->banked = banked->data, s->bankedSize = banked->size;
 	const struct ArcMemory* country = arcMemory("countryrom");
 	if (country && country->size) {
 		s->country = country->data, s->countrySize = country->size;
@@ -439,6 +491,20 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 			return false;
 		}
 	}
+	if (isGnet) {
+		if (!arcGame.discCount) snprintf(problem, size, "its card isn't there: this set is only the board's BIOS");
+		else s->gnet = gnetCreate(arcGame.discs[0], p->cycles, p->mode == MODE_EXACT, problem, size);
+		if (!s->gnet) {
+			free(s);
+			p->zn = NULL;
+			p->board = p->boardHigh = false;
+			return false;
+		}
+		if (strcmp(arcGame.set->init, "nozoom")) s->zoom = gnetZoom(s->gnet, p->cycles);  // (some games leave it alone)
+	}
+	memset(s->analog, 0x80, sizeof s->analog);
+	const struct ArcInputList* const inputs = &arcInputs[arcGame.set->inputs];
+	for (int i = inputs->first; i < inputs->first + inputs->count; i++) s->hasPanel |= !strcmp(arcStrings[arcPorts[i].tag], "KEY0");
 	keyFit(&s->keys[0], arcMemory("cat702_1"));
 	keyFit(&s->keys[1], arcMemory("cat702_2"));
 	memset(s->eeprom.data, 0xFF, sizeof s->eeprom.data);
@@ -467,6 +533,7 @@ void znStop(struct Psx* p) {
 	znoDestroy(p->zn->fifo);
 	zndDestroy(p->zn->disk);
 	znrDestroy(p->zn->rax);
+	gnetDestroy(p->zn->gnet);
 	p->boardClock = 0;
 	p->boardCodeSize = 0;
 	p->cpuClock = 100;
@@ -491,6 +558,10 @@ void znState(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->count);
 	if (b->qsound) znqState(b->qsound, s, p->cycles);
 	if (b->fm) znfState(b->fm, s, p->cycles);
+	if (b->gnet) {
+		gnetState(b->gnet, s, p->cycles);
+		STATE(s, b->panel);
+	}
 	if (b->zoom) {
 		STATE(s, b->fram);
 		znzState(b->zoom, s, p->cycles);
@@ -526,40 +597,57 @@ struct KeptFram {
 	uint8_t eeprom[NAMCO_EEPROM], fram[FRAM];
 };
 
+static const char* keptAs(const struct Zn* s) {
+	return s->disk ? "ZNDISK" : s->gnet ? "ZNGNET" : s->rax ? "ZNSRAM" : "ZNFRAM";
+}
+
 int64_t znSettingsDirty(const struct Psx* p) {
 	const struct Zn* s = p->zn;
 	int64_t const fram = s->framDirty ? p->cycles - s->framAt + 1 : 0, eeprom = namcoEepromDirty(&s->eeprom, p->cycles);
-	int64_t const disk = s->disk ? zndDirty(s->disk, p->cycles) : 0, more = fram > disk ? fram : disk;
+	int64_t const disk = s->disk ? zndDirty(s->disk, p->cycles) : s->gnet ? gnetCardDirty(s->gnet, p->cycles) : 0, more = fram > disk ? fram : disk;
 	return more > eeprom ? more : eeprom;
 }
 bool znSaveSettings(struct Psx* p, const char* path) {
 	struct Zn* s = p->zn;
-	if (s->maker != TAITO_ZOOM && !s->disk && !s->rax) return namcoEepromSave(&s->eeprom, "ZNSET", path);
+	if (s->maker != TAITO_ZOOM && !s->disk && !s->rax && !s->gnet) return namcoEepromSave(&s->eeprom, "ZNSET", path);
 	struct KeptFram k;
 	memset(&k, 0, sizeof k);
-	snprintf(k.magic, sizeof k.magic, s->disk ? "ZNDISK" : s->rax ? "ZNSRAM" : "ZNFRAM");
+	snprintf(k.magic, sizeof k.magic, "%s", keptAs(s));
 	snprintf(k.set, sizeof k.set, "%s", arcGame.set->name);
 	memcpy(k.eeprom, s->eeprom.data, sizeof k.eeprom);
 	memcpy(k.fram, s->fram, sizeof k.fram);
 	char beside[4096];
 	FILE* f = arcFileBegin(path, beside, sizeof beside);
-	if (!f || !arcFileFinish(f, fwrite(&k, sizeof k, 1, f) == 1 && (!s->disk || zndSave(s->disk, f))
+	if (!f || !arcFileFinish(f, fwrite(&k, sizeof k, 1, f) == 1 && (!s->disk || zndSave(s->disk, f)) && (!s->gnet || gnetSaveCard(s->gnet, f))
 		&& (!s->rax || fwrite(s->sram, sizeof s->sram, 1, f) == 1), beside, path)) return false;
 	s->eeprom.dirty = s->framDirty = false;
 	return true;
 }
 bool znLoadSettings(struct Psx* p, const char* path) {
 	struct Zn* s = p->zn;
-	if (s->maker != TAITO_ZOOM && !s->disk && !s->rax) return namcoEepromLoad(&s->eeprom, "ZNSET", path);
+	if (s->maker != TAITO_ZOOM && !s->disk && !s->rax && !s->gnet) return namcoEepromLoad(&s->eeprom, "ZNSET", path);
 	struct KeptFram k;
 	FILE* f = arqFopen(path, "rb");
 	if (!f) return false;
-	bool const good = fread(&k, sizeof k, 1, f) == 1 && !strncmp(k.magic, s->disk ? "ZNDISK" : s->rax ? "ZNSRAM" : "ZNFRAM", sizeof k.magic) && !strncmp(k.set, arcGame.set->name, sizeof k.set)
-		&& (!s->disk || zndLoad(s->disk, f)) && (!s->rax || fread(s->sram, sizeof s->sram, 1, f) == 1);
+	bool const good = fread(&k, sizeof k, 1, f) == 1 && !strncmp(k.magic, keptAs(s), sizeof k.magic) && !strncmp(k.set, arcGame.set->name, sizeof k.set)
+		&& (!s->disk || zndLoad(s->disk, f)) && (!s->gnet || gnetLoadCard(s->gnet, f)) && (!s->rax || fread(s->sram, sizeof s->sram, 1, f) == 1);
 	fclose(f);
 	if (!good) return false;
 	memcpy(s->eeprom.data, k.eeprom, sizeof k.eeprom);
 	memcpy(s->fram, k.fram, sizeof k.fram);
 	s->eeprom.dirty = s->framDirty = false;
 	return true;
+}
+
+int64_t znFlashDirty(const struct Psx* p) {
+	return p->zn->gnet ? gnetFlashDirty(p->zn->gnet, p->cycles) : 0;
+}
+bool znSaveFlash(struct Psx* p, const char* path) {
+	return p->zn->gnet && gnetSaveFlash(p->zn->gnet, path);
+}
+bool znLoadFlash(struct Psx* p, const char* path) {
+	return p->zn->gnet && gnetLoadFlash(p->zn->gnet, path);
+}
+bool znBlank(const struct Psx* p) {
+	return p->zn->gnet && gnetBlank(p->zn->gnet);
 }

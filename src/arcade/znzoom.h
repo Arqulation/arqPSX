@@ -12,6 +12,9 @@ struct ZnZoom;
 // Taito's Zoom sound board, on their FX-1B boards: an MN10200 with Zoom's ZSG-2, whose voices go through a TMS57002 for
 // the effects. The times are the PlayStation's CPU's cycles.
 struct ZnZoom* znzCreate(int64_t now);  // NULL when the set has none (or there's no memory)
+// The same with its program and its sounds in flash chips, held in reset at first
+struct ZnZoom* znzCreateFlash(int64_t now, const uint8_t* program, uint32_t programSize, const uint8_t* samples, uint32_t samplesSize);
+void znzHold(struct ZnZoom* z, int64_t now, bool on);
 void znzDestroy(struct ZnZoom* z);
 void znzReset(struct ZnZoom* z, int64_t now);
 void znzRun(struct ZnZoom* z, int64_t now);

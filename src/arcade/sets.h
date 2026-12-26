@@ -88,6 +88,12 @@ enum ArcFieldKind {
 	ARC_FIELD_MOUSE_X, ARC_FIELD_MOUSE_Y,  // counts that go up and down as it moves
 	ARC_FIELD_TRACKBALL_X, ARC_FIELD_TRACKBALL_Y,
 	ARC_FIELD_PADDLE, ARC_FIELD_PEDAL, ARC_FIELD_BRAKE,
+	ARC_FIELD_TRIGGER,    // a lever with its rest in the middle: speeds up one way and brakes the other
+	ARC_FIELD_KEY,        // a mahjong panel's key: `number` is one of enum ArcKey
+};
+
+enum ArcKey {
+	ARC_KEY_A, ARC_KEY_N = 13, ARC_KEY_KAN, ARC_KEY_PON, ARC_KEY_CHI, ARC_KEY_REACH, ARC_KEY_RON, ARC_KEYS
 };
 
 struct ArcField {

@@ -8,6 +8,7 @@
 #include "arcade/sets.h"
 #include "arcade/sys573.h"
 #include "arcade/twinkle.h"
+#include "arcade/zn.h"
 #include "psx.h"
 #include "stickdpad.h"
 
@@ -66,6 +67,9 @@ bool arcadeLoad(struct Psx* p, const char* path, retro_environment_t environment
 	if (p->sys573 && sys573Blank(p) && arcGame.discCount) {
 		snprintf(text, size, "First start: the game installs itself from its disc, which takes a few minutes. Press the test switch (R3) when it asks, and Restart when it says to turn the power off");
 	}
+	if (p->zn && znBlank(p)) {
+		snprintf(text, size, "First start: the game copies itself from its card, which takes a minute or two. The next starts are quick");
+	}
 	if (p->twinkle && !kept) {
 		snprintf(text, size, "First start: the game's memory is empty. Press Start when it offers BACKUP CLEAR; an older game has that in its test menu (R3), then exit from there");
 	}
@@ -118,13 +122,54 @@ static const struct { unsigned id; uint32_t bit; } others[] = {
 };
 
 static bool isAnalog(int kind) {
-	return kind == ARC_FIELD_PADDLE || kind == ARC_FIELD_PEDAL || kind == ARC_FIELD_BRAKE || kind == ARC_FIELD_STICK_X || kind == ARC_FIELD_STICK_Y;
+	return kind == ARC_FIELD_PADDLE || kind == ARC_FIELD_PEDAL || kind == ARC_FIELD_BRAKE || kind == ARC_FIELD_TRIGGER || kind == ARC_FIELD_STICK_X || kind == ARC_FIELD_STICK_Y;
+}
+
+// A mahjong panel on a keyboard, where MAME has it
+static const struct { unsigned key; const char* name; } panelKeys[ARC_KEYS] = {
+	{ RETROK_a, "A" }, { RETROK_b, "B" }, { RETROK_c, "C" }, { RETROK_d, "D" }, { RETROK_e, "E" }, { RETROK_f, "F" }, { RETROK_g, "G" }, { RETROK_h, "H" },
+	{ RETROK_i, "I" }, { RETROK_j, "J" }, { RETROK_k, "K" }, { RETROK_l, "L" }, { RETROK_m, "M" }, { RETROK_n, "N" }, { RETROK_LCTRL, "Kan" },
+	{ RETROK_LALT, "Pon" }, { RETROK_SPACE, "Chi" }, { RETROK_LSHIFT, "Reach" }, { RETROK_z, "Ron" },
+};
+// And on a pad, as in arqCADE: left and right go along the keys, one button presses the one that is shown, and the calls have their own
+static const struct { unsigned id; enum ArcKey key; } calls[] = {
+	{ RETRO_DEVICE_ID_JOYPAD_A, ARC_KEY_RON }, { RETRO_DEVICE_ID_JOYPAD_Y, ARC_KEY_CHI }, { RETRO_DEVICE_ID_JOYPAD_X, ARC_KEY_PON },
+	{ RETRO_DEVICE_ID_JOYPAD_L, ARC_KEY_KAN }, { RETRO_DEVICE_ID_JOYPAD_R, ARC_KEY_REACH },
+};
+
+static bool hasPanel(void) {
+	const struct ArcInputList* in = &arcInputs[arcGame.set->inputs];
+	for (int i = in->first; i < in->first + in->count; i++) if (!strcmp(arcStrings[arcPorts[i].tag], "KEY0")) return true;
+	return false;
+}
+
+static void showPanel(retro_environment_t environment, int at) {
+	char text[96] = "";
+	for (int k = 0; k < ARC_KEYS; k++) snprintf(text + strlen(text), sizeof text - strlen(text), k == at ? "[%s] " : "%s ", panelKeys[k].name);
+	struct retro_message_ext message = { .msg = text, .duration = 2500, .priority = 1, .level = RETRO_LOG_INFO, .target = RETRO_MESSAGE_TARGET_OSD, .type = RETRO_MESSAGE_TYPE_STATUS, .progress = -1 };
+	environment(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
+}
+
+static void readPanel(struct ZnPanel* k, retro_environment_t environment, retro_input_state_t state, bool dpad) {
+	enum { FIRST = 18, EACH = 5 };  // the frames until a held direction repeats, and between its steps
+	unsigned const stick = dpad ? stickDpadHeld(state, 0) : 0;
+	bool const left = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT) || stick >> RETRO_DEVICE_ID_JOYPAD_LEFT & 1;
+	bool const right = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) || stick >> RETRO_DEVICE_ID_JOYPAD_RIGHT & 1;
+	k->moves = left == right ? 0 : k->moves < FIRST + EACH ? k->moves + 1 : FIRST + 1;
+	k->key %= ARC_KEYS;
+	if (k->moves == 1 || k->moves == FIRST + EACH) {
+		k->key = (uint8_t) ((k->key + (left ? ARC_KEYS - 1 : 1)) % ARC_KEYS);
+		showPanel(environment, k->key);
+	}
+	k->keys = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B) ? 1u << k->key : 0;
+	for (size_t i = 0; i < sizeof calls / sizeof *calls; i++) if (state(0, RETRO_DEVICE_JOYPAD, 0, calls[i].id)) k->keys |= 1u << calls[i].key;
+	for (int i = 0; i < ARC_KEYS; i++) if (state(0, RETRO_DEVICE_KEYBOARD, 0, panelKeys[i].key)) k->keys |= 1u << i;
 }
 
 static bool stickUsed[4];  // a wheel, a rod or a gun is on the left stick
 
 void arcadeControls(retro_environment_t environment, bool dpad) {
-	static struct retro_input_descriptor list[176];
+	static struct retro_input_descriptor list[192];
 	static char names[160][32];
 	int n = 0;
 	bool seen[4][16][3];
@@ -153,6 +198,7 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			case ARC_FIELD_BUTTON: if (f->number >= 1 && f->number <= 10) id = buttonIds[f->number - 1]; break;
 			case ARC_FIELD_PADDLE: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Wheel"; break;
 			case ARC_FIELD_PEDAL: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Pedal"; break;
+			case ARC_FIELD_TRIGGER: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Accelerator"; break;
 			case ARC_FIELD_BRAKE: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_L2; name = "Brake Pedal"; break;
 			case ARC_FIELD_STICK_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Rod X"; break;
 			case ARC_FIELD_STICK_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Rod Y"; break;
@@ -166,16 +212,28 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			seen[f->player][id][slot] = true;
 			if (slot == 1 && index == RETRO_DEVICE_INDEX_ANALOG_LEFT) stickUsed[f->player] = true;
 			if (!f->player && device == RETRO_DEVICE_JOYPAD && (id == RETRO_DEVICE_ID_JOYPAD_L3 || id == RETRO_DEVICE_ID_JOYPAD_R3)) clicks[id == RETRO_DEVICE_ID_JOYPAD_R3] = true;
-			if (f->name) name = arcStrings[f->name];
+			if (f->name && f->kind != ARC_FIELD_TRIGGER) name = arcStrings[f->name] + (strncmp(arcStrings[f->name], "%p ", 3) ? 0 : 3);  // (MAME puts the player's number there)
 			if (name) snprintf(names[n], sizeof names[n], "%s", name);
 			else snprintf(names[n], sizeof names[n], "Button %d", f->number);
 			list[n] = (struct retro_input_descriptor) { f->player, device, index, id, names[n] };
 			n++;
+			if (f->kind == ARC_FIELD_TRIGGER) list[n++] = (struct retro_input_descriptor) { f->player, device, index, RETRO_DEVICE_ID_JOYPAD_L2, "Brake" };
 			if (f->kind == ARC_FIELD_TRACKBALL_X) {  // (a turntable: the D-pad turns it too)
 				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Turntable Left" };
 				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Turntable Right" };
 			}
 		}
+	}
+	if (hasPanel()) {
+		static const char* const more[] = { "Panel Left", "Panel Right", "Press Key" };
+		static const unsigned ids[] = { RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_B };
+		int out = 0;  // (the panel's are in the place of a lever's that the cabinet has too)
+		for (int i = 0; i < n; i++) if (list[i].port || list[i].device != RETRO_DEVICE_JOYPAD || list[i].id == RETRO_DEVICE_ID_JOYPAD_START || list[i].id == RETRO_DEVICE_ID_JOYPAD_SELECT) list[out++] = list[i];
+		n = out;
+		for (int i = 0; i < 3; i++) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, ids[i], more[i] };
+		for (size_t i = 0; i < sizeof calls / sizeof *calls; i++) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, calls[i].id, panelKeys[calls[i].key].name };
+		memset(seen[0], 0, sizeof seen[0]);
+		seen[0][RETRO_DEVICE_ID_JOYPAD_LEFT][0] = true;
 	}
 	if (!clicks[0]) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Service" };
 	if (!clicks[1]) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "Test Switch" };
@@ -218,13 +276,16 @@ static bool gun(struct Psx* p, retro_input_state_t state, unsigned port) {
 	return reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
 }
 
-void arcadeInput(struct Psx* p, retro_input_state_t state, bool dpad) {
+void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_state_t state, bool dpad) {
+	struct ZnPanel* const panel = znPanel(p);
+	if (panel) readPanel(panel, environment, state, dpad);
 	bool const guns = boardHasGuns(p);
 	for (unsigned port = 0; port < 4; port++) {
 		uint32_t held = 0;
 		for (int i = 0; i < 10; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, buttonIds[i])) held |= buttonBits[i];
 		for (size_t i = 0; i < sizeof others / sizeof *others; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, others[i].id)) held |= others[i].bit;
-		if (dpad && !stickUsed[port] && !(guns && port < 2)) {
+		if (panel && !port) held &= SYS573_START | SYS573_COIN | SYS573_BUTTON9 | SYS573_BUTTON10;  // (the others are the panel's)
+		if (dpad && !(panel && !port) && !stickUsed[port] && !(guns && port < 2)) {
 			unsigned const ways = stickDpadHeld(state, port);
 			for (int i = 0; i < 4; i++) if (ways >> others[i].id & 1) held |= others[i].bit;
 		}
@@ -263,11 +324,20 @@ void arcadeInput(struct Psx* p, retro_input_state_t state, bool dpad) {
 					knobWas[port][way] = on;
 				}
 				sys573Knob(p, (int) port, knobs[port]);
-			} else if (isAnalog(f->kind) && (!strncmp(tag, "analog", 6) || !strncmp(tag, "ADC", 3))) {
+			} else if (isAnalog(f->kind) && (!strncasecmp(tag, "analog", 6) || !strncmp(tag, "ADC", 3) || !strncmp(tag, "HANDLE", 6))) {
 				float v;
 				int low, high;
 				// (what the cabinets' own turn between, by MAME's notes)
-				if (f->kind == ARC_FIELD_PEDAL || f->kind == ARC_FIELD_BRAKE) {
+				if (f->kind == ARC_FIELD_TRIGGER) {
+					v = 0;
+					for (int way = 0; way < 2; way++) {
+						unsigned const id = way ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2;
+						float by = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id) / 32767.0f;
+						if (by < 0.05f && state(port, RETRO_DEVICE_JOYPAD, 0, id)) by = 1;
+						v += way ? by : -by;
+					}
+					low = 0xFF, high = 0;
+				} else if (f->kind == ARC_FIELD_PEDAL || f->kind == ARC_FIELD_BRAKE) {
 					unsigned const id = f->kind == ARC_FIELD_PEDAL ? RETRO_DEVICE_ID_JOYPAD_R2 : RETRO_DEVICE_ID_JOYPAD_L2;
 					v = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_BUTTON, id) / 32767.0f;
 					if (v < 0.05f && state(port, RETRO_DEVICE_JOYPAD, 0, id)) v = 1;
@@ -283,8 +353,9 @@ void arcadeInput(struct Psx* p, retro_input_state_t state, bool dpad) {
 					high = f->kind == ARC_FIELD_PADDLE ? 0xB7 : 0xDF;
 					if (p->sys11) low = 0xC8, high = 0x38;
 					if (p->sys12) low = 0xE0, high = 0x320;
+					if (p->zn) low = 1, high = 0xFF;
 				}
-				boardAnalog(p, tag[strlen(tag) - 1] - '0', (uint16_t) ((float) low + (v + 1) * 0.5f * (float) (high - low) + 0.5f));
+				boardAnalog(p, tag[strlen(tag) - 1] - '0' + (*tag == 'H' ? 2 : 0), (uint16_t) ((float) low + (v + 1) * 0.5f * (float) (high - low) + 0.5f));
 			}
 		}
 	}

@@ -20,7 +20,7 @@ bool arcadeLoad(struct Psx* p, const char* path, retro_environment_t environment
 void arcadeUnload(struct Psx* p);
 // Names the cabinet's controls for the frontend. dpad: the left stick is a joystick too, where it has no work of its own
 void arcadeControls(retro_environment_t environment, bool dpad);
-void arcadeInput(struct Psx* p, retro_input_state_t state, bool dpad);
+void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_state_t state, bool dpad);
 // After each frame: saves what has changed and settled
 void arcadeFrame(struct Psx* p, retro_log_printf_t log);
 // The picture's turn, quarters counterclockwise

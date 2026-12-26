@@ -1737,7 +1737,7 @@ static void padRumble(void) {
 void retro_run(void) {
 	input_poll_cb();
 	controlHotkeys();
-	if (psx->board) arcadeInput(psx, input_state_cb, stickDpadOn());
+	if (psx->board) arcadeInput(psx, environ_cb, input_state_cb, stickDpadOn());
 	for (unsigned port = 0; port < 8 && !psx->board; port++) {
 		struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;

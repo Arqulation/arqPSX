@@ -39,6 +39,8 @@ struct ZnZoom {
 	const uint8_t* rom;
 	uint32_t romSize;
 	struct Zsg2Rom samples;
+	bool flash;
+	bool held;          // (in the state, with flash)
 };
 
 static void soundTo(struct ZnZoom* z);
@@ -126,6 +128,10 @@ static void soundTo(struct ZnZoom* z) {
 }
 
 void znzRun(struct ZnZoom* z, int64_t now) {
+	if (z->held) {
+		z->base = now - z->cpu.clock * CPU_DOWN / CPU_UP;
+		return;
+	}
 	int64_t const to = (now - z->base) * CPU_UP / CPU_DOWN;
 	while (z->cpu.clock < to) {
 		int64_t const next = z->soundAt + SAMPLE_CYCLES;
@@ -184,6 +190,30 @@ void znzReset(struct ZnZoom* z, int64_t now) {
 	z->part = z->made = z->taken = 0;
 	z->place = z->pins = 0;
 	z->level[0] = z->level[1] = 63;
+	z->held = z->flash;
+}
+
+void znzHold(struct ZnZoom* z, int64_t now, bool on) {
+	znzRun(z, now);
+	if (z->held && !on) {
+		znMnPower(&z->cpu);
+		zsg2Power(&z->voices);
+		tms57002Power(&z->effects);
+		z->base = now;
+		z->soundAt = 0;
+		z->place = z->pins = 0;
+	}
+	z->held = on;
+}
+
+struct ZnZoom* znzCreateFlash(int64_t now, const uint8_t* program, uint32_t programSize, const uint8_t* samples, uint32_t samplesSize) {
+	struct ZnZoom* z = calloc(1, sizeof *z);
+	if (!z) return NULL;
+	z->rom = program, z->romSize = programSize;
+	z->samples.data = samples, z->samples.size = samplesSize;
+	z->flash = true;
+	znzReset(z, now);
+	return z;
 }
 
 struct ZnZoom* znzCreate(int64_t now) {
@@ -218,8 +248,9 @@ void znzState(struct ZnZoom* z, struct SaveState* s, int64_t now) {
 	STATE(s, z->level);
 	STATE(s, z->pins);
 	STATE(s, left);
+	if (z->flash) STATE(s, z->held);
 	if (!s->load || !s->data) return;
-	STATE_BOOLS(&z->cpu.check);
+	STATE_BOOLS(&z->cpu.check, &z->held);
 	z->base = stateClamp(z->base, 0, now);
 	int64_t const at = (now - z->base) * CPU_UP / CPU_DOWN;
 	z->cpu.clock = stateClamp(z->cpu.clock, at - 4000000, at + 100);
