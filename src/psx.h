@@ -68,7 +68,6 @@ struct GpuVertex {
 struct Gpu {
 	uint16_t* vram;  // vramStore, or the drawing thread's VRAM it shares with its partner
 	uint32_t rowMask;  // VRAM's lines less one: 511, or 1023 with an arcade board's 2 MB (set before the GPU resets)
-	bool isOld;  // an arcade board's earlier chip (CXD8538Q), which packs some registers another way (set before the GPU resets)
 	uint16_t vramStore[1024 * 1024];
 	uint16_t clut[256];
 	uint32_t clutTag, clutCount;
@@ -111,6 +110,7 @@ struct Gpu {
 	// Options, not the GPU's state: full-height 480i presentation (Exact preserves
 	// field rendering), PAL games' display modes made NTSC ones
 	bool progressive, forceNtsc;
+	bool isOld;  // an arcade board's earlier chip (CXD8538Q), which packs some registers another way (set before the GPU resets)
 	// Upscaled (the software renderer's internal resolution): the drawing thread's VRAM hiresScale
 	// times the size, each drawing run into it first (hiresPass) from the same state, for the picture;
 	// its textures are the native VRAM's

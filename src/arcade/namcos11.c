@@ -472,8 +472,9 @@ void sys11State(struct Psx* p, struct SaveState* s) {
 	b->out.hasHalf = left.hasHalf != 0;
 	boardM37702Loaded(&b->chip);
 	boardC352Loaded(&b->voices);
-	b->chipAt = stateClamp(b->chipAt, p->cycles - ((int64_t) CHIP_CYCLE << 22), p->cycles);
-	b->voicesAt = stateClamp(b->voicesAt, p->cycles - CPU_HZ, p->cycles);
+	// (the C76 ends its instruction, and the C352 is with it: both can be a little ahead)
+	b->chipAt = stateClamp(b->chipAt, p->cycles - ((int64_t) CHIP_CYCLE << 22), p->cycles + CHIP_FRAME);
+	b->voicesAt = stateClamp(b->voicesAt, p->cycles - CPU_HZ, p->cycles + CHIP_FRAME);
 	b->beatAt = stateClamp(b->beatAt, p->cycles - CHIP_FRAME, p->cycles + CHIP_FRAME);
 	b->eepromBusy = stateClamp(b->eepromBusy, 0, p->cycles + EEPROM_TIME);
 	b->bankOver &= 16;

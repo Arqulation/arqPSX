@@ -3822,7 +3822,7 @@ static __attribute__((cold)) void gpuLoaded(struct Psx* p) {
 	g->twx &= 0x1F;
 	g->twy &= 0x1F;
 	g->texPageX &= 0x3C0;
-	g->texPageY &= 0x100;
+	g->texPageY &= g->rowMask & 0x300;
 	g->spriteFlip &= 0x3000;
 	g->abr &= 3;
 	g->texMode &= 3;
