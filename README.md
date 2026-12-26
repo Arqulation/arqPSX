@@ -68,6 +68,11 @@ as a cabinet by itself. Not emulated: the boards with a CD-ROM drive (`truckk`, 
 controls board (`technodr`, `aplarail`), and the one with 16 MB of RAM (`sws2001`). Two early versions,
 `tektagtja3` and `tektagtjb`, stop as they start.
 
+Sony's ZN-1 and ZN-2 boards run so far with Tecmo's and Capcom's ROM boards, from the set's zip with its parent's
+and its board's BIOS set (`coh1002m`, `coh1000c` or `coh3002c`), where the security chips' keys are. Capcom's have
+their own sound (Arqulators' shared Z80 and QSound, after ares's and MAME's): put `qsound.zip` beside them or in the system folder for its wide sound; without it a plainer
+stand-in is used. The other makers' ZN boards aren't there yet.
+
 Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and
 the gun game's aim.
