@@ -8,7 +8,8 @@
 //
 // Build: cmake --build build --target jit-diff-test
 // Run:   build/jit-diff-test [trials [first seed]]   (DIFF_FINE=n: chunks of one cycle, n of them; DIFF_SWEEP=n:
-//        the first cycle, up to n, where the two part; DIFF_VERBOSE=1 lists what differs)
+//        the first cycle, up to n, where the two part; DIFF_VERBOSE=1 lists what differs;
+//        DIFF_CLOCK=n: the CPU at n percent of its clock)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,7 +145,7 @@ static uint64_t hashSnap(const struct Snap* s) {
 		for (size_t j = 0; j < sizes[i]; j++) h = (h ^ parts[i][j]) * 1099511628211ull;
 	}
 	uint64_t more[] = { s->cpu.pc, s->cpu.next, s->cpu.ldReg, (uint64_t) s->cycles, s->cpu.sr, s->cpu.cause, s->cpu.epc, s->iStat,
-	                    s->cpu.absorbWhich, s->cpu.readFudge, s->cpu.branched };
+	                    s->cpu.absorbWhich, s->cpu.readFudge, s->cpu.branched, (uint64_t) s->cpu.clockPart };
 	for (size_t i = 0; i < sizeof more / sizeof *more; i++) h = (h ^ more[i]) * 1099511628211ull;
 	// (absorb[32] to [34] are where a load that isn't in flight commits; nothing reads them)
 	for (int i = 0; i < 32; i++) h = (h ^ s->cpu.absorb[i]) * 1099511628211ull;
@@ -166,6 +167,7 @@ static void run(const uint32_t* prog, int n, uint32_t seed, int jit, int64_t tot
 		exit(2);
 	}
 	psxReset(p);
+	if (getenv("DIFF_CLOCK")) p->cpuClock = atoi(getenv("DIFF_CLOCK"));
 	busWrite32(p, 0xFFFE0130, 0x800);
 	memcpy(p->ram + (PROG & 0x1FFFFF), prog, (size_t) n * 4);
 	static const uint32_t handler[] = {
@@ -220,6 +222,7 @@ static const char* compare(const struct Snap* a, const struct Snap* b) {
 			return what;
 		}
 	}
+	if (a->cpu.clockPart != b->cpu.clockPart) return "clockPart";
 	if (a->cpu.pc != b->cpu.pc) return "pc";
 	if (a->cpu.next != b->cpu.next) return "next";
 	if (a->cpu.ldReg != b->cpu.ldReg) return "ldReg";

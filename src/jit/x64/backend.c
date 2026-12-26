@@ -91,8 +91,48 @@ static void bStoreAbsorb(struct Compile* k, int reg, int v) {
 	xStoreI(&k->e, 1, ABSORB(reg), v);
 }
 
+// The count's cycles for the instructions eax has in hundredths, cpu.clockPart's among them, at the CPU's
+// clock; what's left of a cycle goes to cpu.clockPart. (Multiplied by 2^32 / clock, rounded up: exact for so few.)
+static void spendRax(struct Emitter* e, int clock) {
+	xMovI(e, RCX, (uint32_t) (0xFFFFFFFFu / (unsigned) clock + 1));
+	xImul(e, 8, RCX, R(RAX));
+	xShiftI(e, X_SHR, 8, R(RCX), 32);
+	xAluRR(e, X_ADD, 8, R(R13), RCX);
+	xMovI(e, RDX, (uint32_t) clock);
+	xImul(e, 4, RCX, R(RDX));
+	xAluRR(e, X_SUB, 4, R(RAX), RCX);
+	xStore(e, 4, P(cpu.clockPart), RAX);
+}
+
+static void bAddSteps(struct Compile* k, int n) {
+	struct Emitter* e = &k->e;
+	// (cpu.clockPart is below one cycle's worth, so the cycles are known but for one)
+	int const clock = k->j->clock, whole = n * 100 / clock, rest = n * 100 % clock;
+	xLoad(e, 4, RAX, P(cpu.clockPart));
+	xAluI(e, X_ADD, 4, R(RAX), rest);
+	xMovRR(e, 4, RCX, RAX);
+	xAluI(e, X_SUB, 4, R(RCX), clock);
+	xCmov(e, CC_AE, 4, RAX, R(RCX));
+	xAluI(e, X_SBB, 8, R(R13), -(whole + 1));
+	xStore(e, 4, P(cpu.clockPart), RAX);
+}
+
 // The fetch's cycle unless rax's absorb entry still hides some (then one less is hidden).
-static void absorbStepRax(struct Emitter* e) {
+static void absorbStepRax(struct Emitter* e, int clock) {
+	if (clock != 100) {
+		xMovzx(e, RCX, 1, ABSORB_AT(RAX));
+		xMovI(e, RDX, 0);
+		xAluI(e, X_CMP, 4, R(RCX), 1);
+		xAluI(e, X_ADC, 4, R(RDX), 0);
+		xAluI(e, X_CMP, 4, R(RCX), 1);
+		xAluI(e, X_ADC, 4, R(RCX), -1);
+		xStore(e, 1, ABSORB_AT(RAX), RCX);
+		xMovI(e, RAX, 100);
+		xImul(e, 4, RAX, R(RDX));
+		xAluRM(e, X_ADD, 4, RAX, P(cpu.clockPart));
+		spendRax(e, clock);
+		return;
+	}
 	xMovzx(e, RCX, 1, ABSORB_AT(RAX));
 	xAluI(e, X_CMP, 4, R(RCX), 1);
 	xAluI(e, X_ADC, 8, R(R13), 0);
@@ -103,7 +143,7 @@ static void absorbStepRax(struct Emitter* e) {
 
 static void bAbsorbStepAt(struct Compile* k, int reg) {
 	movI(&k->e, RAX, reg);
-	absorbStepRax(&k->e);
+	absorbStepRax(&k->e, k->j->clock);
 }
 
 // rax = memory's absorbWhich with or ORed in
@@ -114,7 +154,7 @@ static void awIndirect(struct Emitter* e, int or) {
 
 static void bAbsorbStepIndirect(struct Compile* k, int or) {
 	awIndirect(&k->e, or);
-	absorbStepRax(&k->e);
+	absorbStepRax(&k->e, k->j->clock);
 }
 
 static void bZeroAbsorbIndirect(struct Compile* k, int or) {

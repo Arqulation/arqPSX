@@ -92,6 +92,7 @@ static bool fallible(uint32_t instr) {
 // dmaSteal longer.
 static int boundFrom(struct Jit* j, struct Block* b, const bool* inl, int s, bool* gte, int* reads) {
 	int sum = 0, last = -1;
+	int step = j->clock < 100 ? (99 + j->clock) / j->clock : 1;  // an instruction's own cycles at most
 	*gte = false;
 	*reads = 0;
 	for (int t = s; t < b->count - 1 && inl[t]; t++) {
@@ -99,7 +100,7 @@ static int boundFrom(struct Jit* j, struct Block* b, const bool* inl, int s, boo
 		int op = instr >> 26, fn = instr & 63;
 		if ((op >= 0x20 && op <= 0x26) || op == 0x32) ++*reads;
 		if (op == 0 && (fn == 0x10 || fn == 0x12)) sum += 37;  // the longest multiply or divide
-		sum += (b->uncached ? 5 : 1) + (op >= 0x20 && op <= 0x25 ? 7 : op == 0x32 ? 6 : 0);
+		sum += (b->uncached ? 4 : 0) + step + (op >= 0x20 && op <= 0x25 ? 7 : op == 0x32 ? 6 : 0);
 		if (op == 0x12 || op == 0x32 || op == 0x3A) {
 			if (last >= 0) sum += last;
 			else *gte = true;
@@ -117,6 +118,7 @@ static void stUnknown(struct State* s) {
 	s->fudge = -1;
 	s->fudgeDirty = false;
 	s->cycles = 0;
+	s->steps = 0;
 }
 
 static bool allZero(const struct State* s) {
@@ -126,17 +128,24 @@ static bool allZero(const struct State* s) {
 	return true;
 }
 
+// An instruction's cycle. At another CPU clock the Exact mode counts them apart, for cpu.clockPart to
+// carry what's left of one to the next as the interpreter does, wherever the blocks begin and end.
+static void stStep(struct Compile* k) {
+	if (k->fast || k->j->clock == 100) k->st.cycles++;
+	else k->st.steps++;
+}
+
 // The fetch's cycle, unless the register absorbWhich names still hides some of a load's wait.
 static void stAbsorbStep(struct Compile* k) {
 	struct State* s = &k->st;
 	if (k->fast) {
-		s->cycles++;
+		stStep(k);
 		return;
 	}
 	if (s->aw >= 0) {
 		int v = s->absorb[s->aw];
 		if (v == 0) {
-			s->cycles++;
+			stStep(k);
 		} else if (v > 0) {
 			s->absorb[s->aw] = v - 1;
 			bStoreAbsorb(k, s->aw, v - 1);
@@ -144,7 +153,7 @@ static void stAbsorbStep(struct Compile* k) {
 			bAbsorbStepAt(k, s->aw);
 		}
 	} else if (allZero(s)) {
-		s->cycles++;
+		stStep(k);
 	} else {
 		bAbsorbStepIndirect(k, s->awOr);
 	}
@@ -246,9 +255,9 @@ void stAfterWait(struct Compile* k) {
 	}
 }
 
-// The CPU clock option: the core's cycles at its clock, at least one (the bus's waits as they are)
+// The CPU clock option in the Fast and Balanced modes: the core's cycles at its clock, at least one
 static int stClocked(struct Compile* k, int cycles) {
-	if (cycles && k->j->clock != 100) {
+	if (cycles && k->fast && k->j->clock != 100) {
 		cycles = (cycles * 100 + k->j->clock / 2) / k->j->clock;
 		if (cycles < 1) cycles = 1;
 	}
@@ -259,6 +268,10 @@ static void stFlushCycles(struct Compile* k) {
 	if (k->st.cycles) {
 		bAddCycles(k, stClocked(k, k->st.cycles));
 		k->st.cycles = 0;
+	}
+	if (k->st.steps) {
+		bAddSteps(k, k->st.steps);
+		k->st.steps = 0;
 	}
 }
 

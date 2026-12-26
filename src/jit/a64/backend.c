@@ -281,8 +281,47 @@ static void bStoreAbsorb(struct Compile* k, int reg, int v) {
 	}
 }
 
+// The count's cycles for the instructions w0 has in hundredths, cpu.clockPart's among them, at the CPU's
+// clock; what's left of a cycle goes to cpu.clockPart. (Multiplied by 2^32 / clock, rounded up: exact for so few.)
+static void spendW0(struct Emitter* e, int clock) {
+	movI(e, X1, (uint32_t) (0xFFFFFFFFu / (unsigned) clock + 1));
+	aUmull(e, X1, X0, X1);
+	aLsrImmX(e, X1, X1, 32);
+	aDp(e, A_ADD | W64, X21, X21, X1, S_LSL, 0);
+	movI(e, X2, (uint32_t) -clock);
+	aMadd(e, X0, X1, X2, X0);
+	aStr(e, X0, X19, OFF(cpu.clockPart));
+}
+
+static void bAddSteps(struct Compile* k, int n) {
+	struct Emitter* e = &k->e;
+	// (cpu.clockPart is below one cycle's worth, so the cycles are known but for one)
+	int const clock = k->j->clock, whole = n * 100 / clock, rest = n * 100 % clock;
+	aLdr(e, X0, X19, OFF(cpu.clockPart));
+	aAddImm(e, X0, X0, rest, X1);
+	aDpImm(e, A_SUBS_IMM, X1, X0, (uint32_t) clock);
+	aCsel(e, X0, X1, X0, C_HS);
+	aCset(e, X2, C_HS);
+	if (whole) aAddImm(e, X2, X2, whole, X1);
+	aDp(e, A_ADD | W64, X21, X21, X2, S_LSL, 0);
+	aStr(e, X0, X19, OFF(cpu.clockPart));
+}
+
 // The fetch's cycle unless w0's absorb entry still hides some (then one less is hidden).
-static void absorbStepW0(struct Emitter* e) {
+static void absorbStepW0(struct Emitter* e, int clock) {
+	if (clock != 100) {
+		aLdst(e, L_LDRB, X1, X26, X0, L_UXTW);
+		aCmpImm(e, X1, 0);
+		aCset(e, X2, C_EQ);
+		aDpImm(e, A_SUB_IMM, X1, X1, 1);
+		aDp(e, A_ADD, X1, X1, X2, S_LSL, 0);
+		aLdst(e, L_STRB, X1, X26, X0, L_UXTW);
+		aLdr(e, X0, X19, OFF(cpu.clockPart));
+		movI(e, X1, 100);
+		aMadd(e, X0, X2, X1, X0);
+		spendW0(e, clock);
+		return;
+	}
 	aLdst(e, L_LDRB, X1, X26, X0, L_UXTW);
 	aCmpImm(e, X1, 0);
 	aCset(e, X2, C_EQ);
@@ -294,7 +333,7 @@ static void absorbStepW0(struct Emitter* e) {
 
 static void bAbsorbStepAt(struct Compile* k, int reg) {
 	movI(&k->e, X0, reg);
-	absorbStepW0(&k->e);
+	absorbStepW0(&k->e, k->j->clock);
 }
 
 // w0 = memory's absorbWhich with or ORed in
@@ -305,7 +344,7 @@ static void awIndirect(struct Emitter* e, int or) {
 
 static void bAbsorbStepIndirect(struct Compile* k, int or) {
 	awIndirect(&k->e, or);
-	absorbStepW0(&k->e);
+	absorbStepW0(&k->e, k->j->clock);
 }
 
 static void bZeroAbsorbIndirect(struct Compile* k, int or) {

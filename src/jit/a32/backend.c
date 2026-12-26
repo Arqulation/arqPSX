@@ -191,8 +191,43 @@ static void bStoreAbsorb(struct Compile* k, int reg, int v) {
 	strbIP(&k->e, OFF(cpu.absorb) + reg, (uint32_t) v);
 }
 
+// The count's cycles for the instructions r0 has in hundredths, cpu.clockPart's among them, at the CPU's
+// clock; what's left of a cycle goes to cpu.clockPart. (Multiplied by 2^32 / clock, rounded up: exact for so few.)
+static void spendR0(struct Emitter* e, int clock) {
+	movI(e, RX, (uint32_t) (0xFFFFFFFFu / (unsigned) clock + 1));
+	aMull(e, M_UMULL, false, R12, LR, R0, RX);
+	aDpR(e, C_AL, D_ADD, false, RC, RC, LR, S_LSL, 0);
+	movI(e, RX, (uint32_t) -clock);
+	aMla(e, false, R0, LR, RX, R0);
+	strP(e, R0, OFF(cpu.clockPart));
+}
+
+static void bAddSteps(struct Compile* k, int n) {
+	struct Emitter* e = &k->e;
+	// (cpu.clockPart is below one cycle's worth, so the cycles are known but for one)
+	int const clock = k->j->clock, whole = n * 100 / clock, rest = n * 100 % clock;
+	ldrP(e, R0, OFF(cpu.clockPart));
+	aAddI(e, R0, R0, rest, RX);
+	movI(e, RX, (uint32_t) clock);
+	aDpR(e, C_AL, D_SUB, true, RX, R0, RX, S_LSL, 0);
+	aDpR(e, C_HS, D_MOV, false, R0, 0, RX, S_LSL, 0);
+	aDpI(e, C_AL, D_ADC, false, RC, RC, (uint32_t) whole);
+	strP(e, R0, OFF(cpu.clockPart));
+}
+
 // The fetch's cycle unless r0's absorb entry still hides some (then one less is hidden).
-static void absorbStepR0(struct Emitter* e) {
+static void absorbStepR0(struct Emitter* e, int clock) {
+	if (clock != 100) {
+		aAddI(e, LR, RP, OFF(cpu.absorb), LR);
+		aMemR(e, true, true, RX, LR, R0, 0);
+		aDpI(e, C_AL, D_CMP, true, 0, RX, 0);
+		aDpI(e, C_NE, D_SUB, false, RX, RX, 1);
+		aMemR(e, false, true, RX, LR, R0, 0);
+		ldrP(e, R0, OFF(cpu.clockPart));
+		aDpI(e, C_EQ, D_ADD, false, R0, R0, 100);
+		spendR0(e, clock);
+		return;
+	}
 	aAddI(e, LR, RP, OFF(cpu.absorb), LR);
 	aMemR(e, true, true, RX, LR, R0, 0);
 	aDpI(e, C_AL, D_CMP, true, 0, RX, 0);
@@ -203,7 +238,7 @@ static void absorbStepR0(struct Emitter* e) {
 
 static void bAbsorbStepAt(struct Compile* k, int reg) {
 	movI(&k->e, R0, (uint32_t) reg);
-	absorbStepR0(&k->e);
+	absorbStepR0(&k->e, k->j->clock);
 }
 
 // r0 = memory's absorbWhich with or ORed in
@@ -214,7 +249,7 @@ static void awIndirect(struct Emitter* e, int or) {
 
 static void bAbsorbStepIndirect(struct Compile* k, int or) {
 	awIndirect(&k->e, or);
-	absorbStepR0(&k->e);
+	absorbStepR0(&k->e, k->j->clock);
 }
 
 static void bZeroAbsorbIndirect(struct Compile* k, int or) {

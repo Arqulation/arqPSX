@@ -137,6 +137,7 @@ struct State {
 	int8_t fudge;       // readFudge, or -1: memory's
 	bool fudgeDirty;
 	int cycles;         // cycles the count doesn't have yet
+	int steps;          // and at another CPU clock, instructions whose cycle it doesn't have yet (Exact)
 };
 
 struct Compile;

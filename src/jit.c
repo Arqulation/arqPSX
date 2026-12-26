@@ -773,6 +773,7 @@ bool jitRun(struct Psx* p, int64_t until) {
 	if (j->clock != p->cpuClock || j->pgxp != PGXP_GetModes()) {
 		jitFlush(p);
 		j->clock = p->cpuClock;
+		if (p->cpu.clockPart >= j->clock) p->cpu.clockPart = 0;  // (the code takes it to be less)
 		j->pgxp = PGXP_GetModes();
 	}
 	uint32_t pc = c->pc;
