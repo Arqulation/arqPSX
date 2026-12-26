@@ -200,6 +200,7 @@ void psxEvents(struct Psx* p) {
 }
 
 void psxRunFrame(struct Psx* p) {
+	if (p->board && boardExpired(p)) psxReset(p);
 	cheatApply(p);
 	jitClaimFaults(p);
 	p->gpu.frameDone = false;

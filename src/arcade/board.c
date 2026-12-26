@@ -35,6 +35,9 @@ void boardReset(struct Psx* p) {
 void boardState(struct Psx* p, struct SaveState* s) {
 	if (p->zn) znState(p, s); else if (p->sys12) sys12State(p, s); else if (p->sys11) sys11State(p, s); else sys573State(p, s);
 }
+bool boardExpired(const struct Psx* p) {
+	return p->zn && znExpired(p);
+}
 void boardRun(struct Psx* p) {
 	if (p->zn) znRun(p); else if (p->sys12) sys12Run(p); else if (p->sys11) sys11Run(p); else sys573Run(p);
 }

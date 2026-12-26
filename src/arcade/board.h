@@ -20,6 +20,8 @@ void boardReset(struct Psx* p);
 void boardState(struct Psx* p, struct SaveState* s);
 // What's due by now
 void boardRun(struct Psx* p);
+// Whether its watchdog has gone hungry, which resets the machine
+bool boardExpired(const struct Psx* p);
 // The picture ends, or the next one starts; and the time for its clock, if it has one: seconds since 1970, as they'd be here
 void boardVblank(struct Psx* p, bool in);
 void boardClock(struct Psx* p, int64_t now);

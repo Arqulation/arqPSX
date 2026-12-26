@@ -5,6 +5,7 @@
 
 #include "arcade/namco.h"
 #include "arcade/sets.h"
+#include "arcade/znfm.h"
 #include "arcade/znqsound.h"
 #include "psx.h"
 
@@ -16,9 +17,10 @@ enum {
 	SELECT_MAIN = 4, SELECT_GAME = 8, SELECT_ANALOG = 0x10, SELECT_BALL = 0x20, SELECT_NONE = 0x8C,
 	READY_TIME = 1693,  // the processor's answer is ready 50 us after it's chosen, and after each byte
 	WINDOW = 0x800000,
+	WATCHDOG_TIME = 5 * 33868800,
 };
 
-enum Maker { TECMO, CAPCOM };
+enum Maker { TECMO, CAPCOM, TAITO_FM };
 
 struct Key {
 	uint8_t boxes[8][8];  // for each bit of a byte, what each bit of the state turns into when a 0 comes in
@@ -31,10 +33,12 @@ struct Zn {
 	const uint8_t *banked, *country;
 	uint32_t bankedSize, countrySize;
 	struct ZnQsound* qsound;
+	struct ZnFm* fm;
 	struct Key keys[2];  // the main board's and the game's
 	struct NamcoEeprom eeprom;
 	uint32_t held[4];
 	uint32_t bank;
+	int64_t fedAt;  // when the watchdog on Taito's last was: a fall of the bank's bit 5
 	uint8_t select, coins;
 	uint8_t send[9], at, count;  // the processor's answer: its place, and how many follow the first
 	bool log;
@@ -124,7 +128,7 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 	static const char* const ports[8] = { "P1", "P2", "SERVICE", "SYSTEM", "P3", "P4" };
 	struct Zn* s = p->zn;
 	if (a < 0x1F800000) {
-		uint32_t at = s->bank * WINDOW + (a & (WINDOW - 1));
+		uint32_t at = (s->maker == TAITO_FM ? s->bank & 3 : s->bank) * WINDOW + (a & (WINDOW - 1));
 		// (Capcom's has its first 4 MB always there, and 4 of the rest after them)
 		if (s->maker == CAPCOM) at = a & 0x400000 ? 0x400000 * (s->bank + 1) + (a & 0x3FFFFF) : a & 0x3FFFFF;
 		return at + 1 < s->bankedSize ? (uint16_t) (s->banked[at] | s->banked[at + 1] << 8) : 0xFFFF;
@@ -136,6 +140,7 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 		uint32_t const at = a & 0x7FFFF;
 		return at + 1 < s->countrySize ? (uint16_t) (s->country[at] | s->country[at + 1] << 8) : 0xFFFF;
 	}
+	if (s->fm && a == 0x1FB80002) return znfRead(s->fm, p->cycles);
 	switch (a) {
 	case 0x1FB40010: if (s->maker == CAPCOM) return (uint16_t) namcoPort("KICK1", 0xFF, s->held, 0); break;
 	case 0x1FB40020: if (s->maker == CAPCOM) return (uint16_t) namcoPort("KICK2", 0xFF, s->held, 0); break;
@@ -166,19 +171,32 @@ void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		s->bank = v & 15;
 	} else if (s->maker == CAPCOM && a == 0x1FB60000 && (mask & 0xFF)) {
 		if (s->qsound) znqSend(s->qsound, p->cycles, (uint8_t) v);
+	} else if (s->maker == TAITO_FM && a == 0x1FB40000 && (mask & 0xFF)) {
+		if (s->bank & 0x20 && !(v & 0x20)) s->fedAt = p->cycles;
+		s->bank = v & 0x23;
+	} else if (s->fm && a == 0x1FB80000 && (mask & 0xFF)) {
+		znfPlace(s->fm, p->cycles, (uint8_t) v);
+	} else if (s->fm && a == 0x1FB80002 && (mask & 0xFF)) {
+		znfWrite(s->fm, p->cycles, (uint8_t) v);
 	} else if (s->log && (a & ~2u) != 0x1FA30000) {
 		fprintf(stderr, "zn: writes %08x = %04x at %08x\n", a, v, p->cpu.pc);
 	}
 }
 
+bool znExpired(const struct Psx* p) {
+	return p->zn->maker == TAITO_FM && p->cycles - p->zn->fedAt > WATCHDOG_TIME;
+}
+
 void znRun(struct Psx* p) {
 	if (p->zn->qsound) znqRun(p->zn->qsound, p->cycles);
+	if (p->zn->fm) znfRun(p->zn->fm, p->cycles);
 }
 void znAudio(struct Psx* p, int16_t* samples, int n) {
-	if (!p->zn->qsound) return;
-	// (beside the QSound, the PlayStation's own sound is at 0.35 of its level, by MAME's notes)
+	if (!p->zn->qsound && !p->zn->fm) return;
+	// (beside a board's own sound, the PlayStation's own sound is at 0.35 of its level, by MAME's notes)
 	for (int i = 0; i < n * 2; i++) samples[i] = (int16_t) (samples[i] * 90 / 256);
-	znqMix(p->zn->qsound, p->cycles, samples, n);
+	if (p->zn->qsound) znqMix(p->zn->qsound, p->cycles, samples, n);
+	if (p->zn->fm) znfMix(p->zn->fm, p->cycles, samples, n);
 }
 
 void znInput(struct Psx* p, int player, uint32_t held) {
@@ -190,10 +208,12 @@ void znInput(struct Psx* p, int player, uint32_t held) {
 void znReset(struct Psx* p) {
 	struct Zn* s = p->zn;
 	s->bank = 0;
+	s->fedAt = p->cycles;
 	s->select = s->coins = s->at = s->count = 0;
 	for (int i = 0; i < 2; i++) s->keys[i].state = 0xFC;
 	s->eeprom.busy = 0;
 	if (s->qsound) znqReset(s->qsound, p->cycles);
+	if (s->fm) znfReset(s->fm, p->cycles);
 }
 
 bool znStart(struct Psx* p, char* problem, size_t size) {
@@ -205,6 +225,7 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 	static const struct { const char* machine; enum Maker maker; int megabytes, clock; } machines[] = {
 		{ "coh1002m", TECMO, 2, 100 }, { "coh1002ml", TECMO, 2, 100 },
 		{ "coh1000c", CAPCOM, 1, 100 }, { "coh1002c", CAPCOM, 2, 100 }, { "coh3002c", CAPCOM, 2, 148 },
+		{ "coh1000ta", TAITO_FM, 1, 100 },
 	};
 	size_t kind = 0;
 	while (kind < sizeof machines / sizeof *machines && strcmp(arcGame.set->machine, machines[kind].machine)) kind++;
@@ -224,6 +245,7 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 		p->boardCode = country->data, p->boardCodeAt = 0x1FB80000, p->boardCodeSize = country->size;
 	}
 	if (s->maker == CAPCOM) s->qsound = znqCreate(p->cycles);
+	if (s->maker == TAITO_FM) s->fm = znfCreate(p->cycles);
 	keyFit(&s->keys[0], arcMemory("cat702_1"));
 	keyFit(&s->keys[1], arcMemory("cat702_2"));
 	memset(s->eeprom.data, 0xFF, sizeof s->eeprom.data);
@@ -243,6 +265,7 @@ void znStop(struct Psx* p) {
 	if (!p->zn) return;
 	spuSetBoard(NULL);
 	znqDestroy(p->zn->qsound);
+	znfDestroy(p->zn->fm);
 	p->boardClock = 0;
 	p->boardCodeSize = 0;
 	p->cpuClock = 100;
@@ -259,14 +282,17 @@ void znState(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->eeprom.busy);
 	STATE(s, b->eeprom.last);
 	STATE(s, b->bank);
+	STATE(s, b->fedAt);
 	STATE(s, b->select);
 	STATE(s, b->coins);
 	STATE(s, b->send);
 	STATE(s, b->at);
 	STATE(s, b->count);
 	if (b->qsound) znqState(b->qsound, s, p->cycles);
+	if (b->fm) znfState(b->fm, s, p->cycles);
 	if (!s->load || !s->data) return;
 	b->bank &= 0xFF;
+	b->fedAt = stateClamp(b->fedAt, 0, p->cycles);
 	namcoEepromLoaded(&b->eeprom, p->cycles);
 }
 

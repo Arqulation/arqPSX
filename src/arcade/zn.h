@@ -23,6 +23,7 @@ void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask);
 int znSerial(struct Psx* p, uint8_t in, uint8_t* out);
 // The ROM board's own sound
 void znRun(struct Psx* p);
+bool znExpired(const struct Psx* p);
 void znAudio(struct Psx* p, int16_t* samples, int n);
 void znInput(struct Psx* p, int player, uint32_t held);
 int64_t znSettingsDirty(const struct Psx* p);
