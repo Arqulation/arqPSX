@@ -545,7 +545,7 @@ int main(int argc, char** argv) {
 	int traceAt = getenv("PSXRUN_TRACE_AT") ? atoi(getenv("PSXRUN_TRACE_AT")) : -1;
 	// PSXRUN_SAVE=frame:file saves a state after that frame; PSXRUN_LOAD=file starts from one, at the
 	// frame after it; PSXRUN_RELOAD=1 saves and loads one after every frame (=2: and saves it again, to
-	// compare); PSXRUN_REWIND=frame goes back to PSXRUN_SAVE's state after that frame, once
+	// compare; =save: only saves); PSXRUN_REWIND=frame goes back to PSXRUN_SAVE's state after that frame, once
 	const char* saveAt = getenv("PSXRUN_SAVE");
 	const char* reload = getenv("PSXRUN_RELOAD");
 	size_t stateSize = psxStateSize(p);
@@ -554,6 +554,8 @@ int main(int argc, char** argv) {
 	int rewind = getenv("PSXRUN_REWIND") ? atoi(getenv("PSXRUN_REWIND")) : 0;
 	uint8_t* again = NULL;
 	int reloadChecked = 0, reloadDiffers = 0;
+	// PSXRUN_REPLAYED=1: as the core runs once the frontend goes back to states (run-ahead, rewind, netplay)
+	p->replayed = getenv("PSXRUN_REPLAYED") && strcmp(getenv("PSXRUN_REPLAYED"), "0");
 	// PSXRUN_FASTBOOT=1: no BIOS intro
 	p->fastBoot = p->disc && getenv("PSXRUN_FASTBOOT") && strcmp(getenv("PSXRUN_FASTBOOT"), "0");
 	// PSX_PGXP=memory|cpu[,cache][,perspective][,culling]: PGXP for the GL renderer; PSXRUN_WIDE=q16: the
@@ -729,7 +731,7 @@ int main(int argc, char** argv) {
 			i = (int) p->frames;
 			continue;
 		}
-		if (reload && strcmp(reload, "0") && (!psxSaveState(p, state, stateSize) || !psxLoadState(p, state, stateSize))) {
+		if (reload && strcmp(reload, "0") && (!psxSaveState(p, state, stateSize) || (strcmp(reload, "save") && !psxLoadState(p, state, stateSize)))) {
 			fprintf(stderr, "frame %d: the state didn't load\n", i);
 			return 1;
 		}
