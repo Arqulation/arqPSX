@@ -427,3 +427,38 @@ void scsiState(struct Scsi* s, struct SaveState* state, int64_t now) {
 	if (s->chipDue != INT64_MAX) s->chipDue = stateClamp(s->chipDue, now, most);
 	s->sectorAt = stateClamp(s->sectorAt, 0, most);
 }
+
+void scsiPump(struct Psx* p, struct Scsi* s, struct ScsiLink* l) {
+	struct Dma* d = &p->dma;
+	uint32_t moved = 0;
+	bool const out = d->chcr[5] & 1;
+	while (d->remaining[5]) {
+		if (out) {
+			if (!scsiWants(s)) break;
+			if (!l->parts) l->part = dmaBoardRead(p, d->cursor[5]);
+			scsiGive(s, p->cycles, (uint8_t) (l->part >> 8 * l->parts));
+		} else {
+			if (!scsiHas(s)) break;
+			uint32_t const v = scsiTake(s, p->cycles);
+			l->part = (l->parts ? l->part : 0) | v << 8 * l->parts;
+		}
+		// (a transfer that ends within a word leaves the rest of it)
+		bool const ends = !s->counter;
+		if (++l->parts < 4 && !ends) continue;
+		l->parts = 0;
+		if (!out) dmaBoardWrite(p, d->cursor[5], l->part);
+		d->cursor[5] += d->chcr[5] & 2 ? -4 : 4;
+		d->remaining[5]--;
+		moved++;
+	}
+	if (moved && !d->remaining[5]) {
+		if (d->chcr[5] & 0x600) d->madr[5] = d->cursor[5] & 0xFFFFFF;
+		d->doneAt[5] = p->cycles + (int64_t) moved * 40;
+		psxSchedule(p, d->doneAt[5]);
+	}
+	bool const irq = scsiIrq(s);
+	if (irq && !l->irq) psxIrq(p, IRQ_LIGHTPEN);
+	l->irq = irq;
+	int64_t const next = scsiNext(s);
+	if (next != INT64_MAX) psxSchedule(p, next);
+}

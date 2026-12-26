@@ -39,7 +39,7 @@ struct I2c {                 // the later sets' security chip, 256 bytes with no
 struct Twinkle {
 	struct Scsi scsi;
 	struct TwSound* sound;
-	bool irq;
+	struct ScsiLink link;
 	struct X76 x76;
 	struct I2c i2c;
 	bool hasX76, line;       // the player is on the CPU's own port
@@ -52,8 +52,6 @@ struct Twinkle {
 	uint8_t tables[2];
 	uint32_t held[4];
 	int64_t fedAt;
-	uint32_t part;           // a DMA's word under way
-	uint8_t parts;
 	struct Serial serial;
 	uint8_t superIo, superIndex, superKeys;
 	bool log;
@@ -308,45 +306,8 @@ static void clockWrite(struct Psx* p, int at, uint8_t v) {
 
 // --- the drive
 
-static void driveMoved(struct Psx* p) {
-	struct Twinkle* s = p->twinkle;
-	bool const irq = scsiIrq(&s->scsi);
-	if (irq && !s->irq) psxIrq(p, IRQ_LIGHTPEN);
-	s->irq = irq;
-	int64_t const next = scsiNext(&s->scsi);
-	if (next != INT64_MAX) psxSchedule(p, next);
-}
-
 void twinkleDmaPump(struct Psx* p) {
-	struct Twinkle* s = p->twinkle;
-	struct Dma* d = &p->dma;
-	uint32_t moved = 0;
-	bool const out = d->chcr[5] & 1;
-	while (d->remaining[5]) {
-		if (out) {
-			if (!scsiWants(&s->scsi)) break;
-			if (!s->parts) s->part = dmaBoardRead(p, d->cursor[5]);
-			scsiGive(&s->scsi, p->cycles, (uint8_t) (s->part >> 8 * s->parts));
-		} else {
-			if (!scsiHas(&s->scsi)) break;
-			uint32_t const v = scsiTake(&s->scsi, p->cycles);
-			s->part = (s->parts ? s->part : 0) | v << 8 * s->parts;
-		}
-		// (a transfer that ends within a word leaves the rest of it)
-		bool const ends = !s->scsi.counter;
-		if (++s->parts < 4 && !ends) continue;
-		s->parts = 0;
-		if (!out) dmaBoardWrite(p, d->cursor[5], s->part);
-		d->cursor[5] += d->chcr[5] & 2 ? -4 : 4;
-		d->remaining[5]--;
-		moved++;
-	}
-	if (moved && !d->remaining[5]) {
-		if (d->chcr[5] & 0x600) d->madr[5] = d->cursor[5] & 0xFFFFFF;
-		d->doneAt[5] = p->cycles + (int64_t) moved * 40;
-		psxSchedule(p, d->doneAt[5]);
-	}
-	driveMoved(p);
+	scsiPump(p, &p->twinkle->scsi, &p->twinkle->link);
 }
 
 void twinkleRun(struct Psx* p) {
@@ -469,8 +430,8 @@ void twinkleReset(struct Psx* p) {
 	x76Reset(&s->x76);
 	s->i2c.phase = I2C_IDLE, s->i2c.sda = s->i2c.scl = s->i2c.out = true;
 	s->fedAt = p->cycles;
-	s->irq = false;
-	s->port = 0, s->parts = 0;
+	s->link.irq = false;
+	s->port = 0, s->link.parts = 0;
 	memset(&s->serial, 0, sizeof s->serial);
 	s->serial.at = SPOKEN;
 	s->serial.player = 33;
@@ -529,7 +490,7 @@ void twinkleState(struct Psx* p, struct SaveState* s) {
 	struct Twinkle* b = p->twinkle;
 	scsiState(&b->scsi, s, p->cycles);
 	twsState(b->sound, s, p->cycles);
-	STATE(s, b->irq);
+	STATE(s, b->link.irq);
 	STATE(s, b->x76);
 	STATE(s, b->i2c);
 	STATE(s, b->clock);
@@ -541,16 +502,16 @@ void twinkleState(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->port);
 	STATE(s, b->tables);
 	STATE(s, b->fedAt);
-	STATE(s, b->part);
-	STATE(s, b->parts);
+	STATE(s, b->link.part);
+	STATE(s, b->link.parts);
 	STATE(s, b->serial);
 	if (!s->load || !s->data) return;
-	STATE_BOOLS(&b->irq, &b->i2c.sda, &b->i2c.scl, &b->i2c.out, &b->serial.has, &b->serial.on, &b->serial.irq);
+	STATE_BOOLS(&b->link.irq, &b->i2c.sda, &b->i2c.scl, &b->i2c.out, &b->serial.has, &b->serial.on, &b->serial.irq);
 	if (b->serial.sentAt) b->serial.sentAt = stateClamp(b->serial.sentAt, 0, p->cycles + BYTE_TIME);
 	x76Loaded(&b->x76);
 	if (b->i2c.phase > I2C_READ) b->i2c.phase = I2C_IDLE;
 	b->i2c.bit &= 15;
-	b->clockAt &= 63, b->page &= 0x7F, b->parts &= 3;
+	b->clockAt &= 63, b->page &= 0x7F, b->link.parts &= 3;
 	b->clockBase = stateClamp(b->clockBase, 0, (int64_t) 1 << 36);
 	b->clockFrom = stateClamp(b->clockFrom, 0, p->cycles);
 	b->fedAt = stateClamp(b->fedAt, 0, p->cycles);

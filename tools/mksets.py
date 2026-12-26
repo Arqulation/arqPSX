@@ -22,7 +22,8 @@ MAME = "0.289"
 # The boards: arqPSX's name for each (enum ArcBoardId) and the MAME files that list its sets.
 DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
            ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"]),
-           ("TWINKLE", ["src/mame/konami/twinkle.cpp"]), ("ZN", ["src/mame/sony/taitogn.cpp"])]
+           ("TWINKLE", ["src/mame/konami/twinkle.cpp"]), ("ZN", ["src/mame/sony/taitogn.cpp"]),
+           ("KONAMIGV", ["src/mame/konami/konamigv.cpp"])]
 
 # Lists of inputs that several drivers share.
 SHARED_INPUTS = ["src/mame/shared/mahjong.cpp"]
@@ -218,7 +219,7 @@ def ports_of(name, blocks, macros, constants):
 	def put(mask, rest, kind, number_=0, label=""):
 		nonlocal dip
 		# A field takes the place of what an earlier list had on its bits
-		have[port] = [f for f in have[port] if not f["mask"] & mask or (f.get("when") and kind == "DIP")]
+		have[port] = [f for f in have[port] if not f["mask"] & mask or f.get("when")]
 		have[port].append(dict(mask=mask, value=rest & mask, kind=kind, player=0, number=number_, name=label, settings=[]))
 		dip = have[port][-1]
 

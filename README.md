@@ -94,6 +94,13 @@ BACKUP CLEAR; the oldest sets have that in their test menu (R3), where key 6 cho
 The 68000 is Arqulators' shared one, after ares's; the rest is arqPSX's own, from MAME's descriptions. The film that an
 external DVD player showed behind the picture isn't there.
 
+Konami's GV runs from the set's zip with, in a folder of the set's name beside it, its CD-ROM's CHD. `konamigv.zip`, the board's BIOS, goes beside
+them or in the system folder. The settings are kept in `<set>.nv`. `simpbowl` and `btchamp` have flash to fill the first time: hold the
+test switch (R3) from the start until the game says it's writing, and let it finish; that's kept in `<set>.flash`. Their trackballs are the left stick or a mouse. `kdeadeye`
+is played with light guns or the left stick, and reloads with a shot beside the screen, a gun's Reload button or the pad's A. The `tmosh` games
+feel the player's pulse and sweat: the pulse is 80 beats a minute, L2 slows it to 50 and R2 takes it to 150, and pushing the right stick up sweats. What their printer would
+print isn't shown. The board is arqPSX's own, from MAME's descriptions.
+
 Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and
 the gun game's aim.

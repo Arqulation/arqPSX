@@ -9,6 +9,7 @@
 #include "arcade/atapi.h"
 
 struct SaveState;
+struct Psx;
 
 // Symbios' 53CF96 SCSI controller, with one CD-ROM drive on its bus. The times are in the CPU's cycles.
 struct Scsi {
@@ -32,6 +33,13 @@ struct Scsi {
 	uint8_t target;                // the drive's number on the bus
 };
 
+// How a board has it wired to the CPU: its interrupt line, and the DMA's word under way
+struct ScsiLink {
+	bool irq;
+	uint32_t part;
+	uint8_t parts;
+};
+
 void scsiInit(struct Scsi* s, struct Disc* disc, int id);
 void scsiReset(struct Scsi* s);
 uint8_t scsiRead(struct Scsi* s, int64_t now, int reg);
@@ -44,6 +52,8 @@ bool scsiHas(const struct Scsi* s);
 uint8_t scsiTake(struct Scsi* s, int64_t now);
 bool scsiWants(const struct Scsi* s);
 void scsiGive(struct Scsi* s, int64_t now, uint8_t v);
+// Moves what it has or wants on DMA channel 5, and passes its interrupt and its next event on
+void scsiPump(struct Psx* p, struct Scsi* s, struct ScsiLink* l);
 void scsiState(struct Scsi* s, struct SaveState* state, int64_t now);
 
 #endif

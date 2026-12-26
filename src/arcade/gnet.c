@@ -4,6 +4,7 @@
 #include "arcade/gnet.h"
 
 #include "arcade/files.h"
+#include "arcade/flash.h"
 #include "arcade/sets.h"
 #include "arcade/znzoom.h"
 #include "ata.h"
@@ -19,18 +20,10 @@
 enum { SECOND = 33868800, WINDOW = 0x800000, SECTOR = 0x10000, CIS = 0x100, KEY = 5 };
 enum { FIRM, SOUND, WAVE0, WAVE1, WAVE2, CHIPS };
 enum { WAVE_SIZE = 0x200000, WAVES_SIZE = 3 * WAVE_SIZE, FIRM_SIZE = 0x200000, SOUND_SIZE = 0x80000 };
-enum Mode { READS, STATUS, IDENTIFIES, PROGRAMS, ERASES };
 enum Lock { OPEN, BY_MEMORY, BY_SECTOR, BY_REGISTERS };  // what a card takes its password in
 
-struct Chip {
-	uint8_t* data;
-	uint32_t size;
-	int64_t readyAt;
-	uint8_t mode;
-};
-
 struct Gnet {
-	struct Chip chips[CHIPS];
+	struct Flash chips[CHIPS];
 	struct Ata ata;
 	struct AtaKept kept;
 	uint16_t locked;     // for each byte of the password whether it's still to come; or 1
@@ -55,59 +48,8 @@ struct Gnet {
 	bool flashDirty, cardDirty;
 };
 
-// --- the flash chips, of 16 bits
-
-static uint16_t chipRead(const struct Chip* c, int64_t now, int which, uint32_t a) {
-	switch (c->mode) {
-	case IDENTIFIES: {
-		uint32_t const word = a >> 1 & 0xFF;
-		return word == 0 ? (which == SOUND ? 0x89 : 0xB0) : word == 1 ? (which == SOUND ? 0x4471 : 0xD0) : 0;
-	}
-	case STATUS: case PROGRAMS: case ERASES: return now >= c->readyAt ? 0x80 : 0;
-	}
-	a &= c->size - 1;
-	return (uint16_t) (c->data[a] | c->data[a + 1] << 8);
-}
-
-static void chipErase(struct Gnet* g, struct Chip* c, int which, uint32_t a, int64_t now) {
-	uint32_t first = a & (c->size - 1) & ~(uint32_t) (SECTOR - 1), size = SECTOR;
-	int64_t time = SECOND;
-	if (which == SOUND) {  // (blocks of 16, 8, 8, 96 and then 128 KB)
-		a &= c->size - 1;
-		if (a < 0x4000) first = 0, size = 0x4000;
-		else if (a < 0x8000) first = a & 0x6000, size = 0x2000;
-		else if (a < 0x20000) first = 0x8000, size = 0x18000;
-		else first = a & 0x60000, size = 0x20000;
-		time = SECOND * 3 / (a < 0x8000 ? 10 : 5);
-	}
-	memset(c->data + first, 0xFF, size);
-	c->readyAt = now + (g->exact ? time : time / 50);  // (nobody has to wait for it but in Exact)
-	c->mode = STATUS;
-}
-
 static void chipWrite(struct Gnet* g, int which, uint32_t a, uint16_t v, int64_t now) {
-	struct Chip* c = &g->chips[which];
-	if (now < c->readyAt) return;
-	uint8_t const mode = c->mode;
-	if (mode == PROGRAMS) {
-		a &= c->size - 1;
-		c->data[a] &= (uint8_t) v, c->data[a + 1] &= (uint8_t) (v >> 8);
-		c->mode = STATUS;
-	} else if (mode == ERASES && (v & 0xFF) == 0xD0) {
-		chipErase(g, c, which, a, now);
-	} else switch (v & 0xFF) {
-	case 0xFF: c->mode = READS; return;
-	case 0x90: c->mode = IDENTIFIES; return;
-	case 0x70: case 0x50: c->mode = STATUS; return;
-	case 0x40: case 0x10: c->mode = PROGRAMS; return;
-	case 0x20: c->mode = ERASES; return;
-	default:
-		if (g->log) fprintf(stderr, "gnet: flash %d: command %04x at %x\n", which, v, a);
-		if (mode == ERASES) c->mode = STATUS;
-		return;
-	}
-	g->flashDirty = true;
-	g->flashAt = now;
+	if (flashWrite(&g->chips[which], now, a, v, g->exact)) g->flashDirty = true, g->flashAt = now;
 }
 
 // --- the card
@@ -246,7 +188,7 @@ uint16_t gnetRead(struct Gnet* g, int64_t now, uint32_t a, unsigned lanes) {
 		uint32_t const at = a & (WINDOW - 1);
 		uint32_t o;
 		int const n = chipAt(g, at, &o);
-		if (n >= 0) return chipRead(&g->chips[n], now, n, o);
+		if (n >= 0) return flashRead(&g->chips[n], now, o);
 		if (g->bank == 2 && at < g->epromSize) return (uint16_t) (g->eprom[at] | g->eprom[at + 1] << 8);
 		return g->bank == 0 && at >= 0x200000 && at < 0x300000 ? cardAbout(g, (at - 0x200000) >> 1) : 0xFFFF;
 	}
@@ -296,7 +238,7 @@ struct ZnZoom* gnetZoom(struct Gnet* g, int64_t now) {
 }
 
 void gnetReadable(struct Gnet* g) {
-	for (int i = SOUND; i < CHIPS; i++) g->chips[i].mode = READS;
+	for (int i = SOUND; i < CHIPS; i++) g->chips[i].mode = 0;
 }
 
 bool gnetBlank(const struct Gnet* g) {
@@ -314,7 +256,7 @@ bool gnetWritten(const struct Gnet* g, int64_t now) {
 }
 
 void gnetReset(struct Gnet* g, int64_t now) {
-	for (int i = 0; i < CHIPS; i++) g->chips[i].mode = READS, g->chips[i].readyAt = 0;
+	for (int i = 0; i < CHIPS; i++) flashReset(&g->chips[i]);
 	g->control = 0x10;
 	g->control2 = g->control3 = g->index = 0;
 	setJumper(g);
@@ -350,9 +292,9 @@ struct Gnet* gnetCreate(const char* card, int64_t now, bool exact, char* problem
 	}
 	memset(g->memory, 0xFF, FIRM_SIZE + SOUND_SIZE + WAVES_SIZE);
 	if (firm && firm->size) memcpy(g->memory, firm->data, firm->size < FIRM_SIZE ? firm->size : FIRM_SIZE);
-	g->chips[FIRM] = (struct Chip) { .data = g->memory, .size = FIRM_SIZE };
-	g->chips[SOUND] = (struct Chip) { .data = g->memory + FIRM_SIZE, .size = SOUND_SIZE };
-	for (int i = 0; i < 3; i++) g->chips[WAVE0 + i] = (struct Chip) { .data = g->memory + FIRM_SIZE + SOUND_SIZE + i * WAVE_SIZE, .size = WAVE_SIZE };
+	g->chips[FIRM] = (struct Flash) { .data = g->memory, .size = FIRM_SIZE, .maker = 0xB0, .device = 0xD0 };
+	g->chips[SOUND] = (struct Flash) { .data = g->memory + FIRM_SIZE, .size = SOUND_SIZE, .maker = 0x89, .device = 0x4471, .boot = true };
+	for (int i = 0; i < 3; i++) g->chips[WAVE0 + i] = (struct Flash) { .data = g->memory + FIRM_SIZE + SOUND_SIZE + i * WAVE_SIZE, .size = WAVE_SIZE, .maker = 0xB0, .device = 0xD0 };
 	if (eprom) g->eprom = eprom->data, g->epromSize = eprom->size;
 	const char* const machine = arcGame.set->machine;
 	for (int i = 0; i < 3; i++) if (strstr(machine, locks[i].end)) g->lock = locks[i].lock;
@@ -401,8 +343,7 @@ void gnetState(struct Gnet* g, struct SaveState* s, int64_t now) {
 	if (!s->load || !s->data) return;
 	STATE_BOOLS(&g->half, &g->takes);
 	for (int i = 0; i < CHIPS; i++) {
-		if (g->chips[i].mode > ERASES) g->chips[i].mode = READS;
-		g->chips[i].readyAt = stateClamp(g->chips[i].readyAt, 0, now + SECOND);
+		flashLoaded(&g->chips[i], now);
 	}
 	ataLoaded(g->disk, &g->ata);
 	ataKeptLoaded(&g->kept);

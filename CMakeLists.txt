@@ -69,6 +69,7 @@ add_library(arq_psx STATIC
 	src/arcade/namcos12.c
 	src/arcade/zn.c src/arcade/gnet.c
 	src/arcade/twinkle.c src/arcade/twsound.c src/arcade/rf5c400.c src/arcade/scsi.c
+	src/arcade/gv.c src/arcade/flash.c
 	src/arcade/znqsound.c src/arcade/znfm.c src/arcade/znzoom.c src/arcade/zn68k.c src/arcade/znfifo.c src/arcade/zndisk.c src/arcade/znrax.c
 	src/arcade/qsoundstand.c
 	src/arcade/namco.c

@@ -5,6 +5,7 @@
 
 #include "arcade/board.h"
 #include "arcade/namcos11.h"
+#include "arcade/gv.h"
 #include "arcade/sets.h"
 #include "arcade/sys573.h"
 #include "arcade/twinkle.h"
@@ -20,6 +21,7 @@ static char settingsPath[4096], flashPath[4096];
 static bool settingsFailed, flashFailed;
 static uint8_t knobs[2];
 static bool knobWas[2][2];
+static float rolled[2][2];  // what's left of a step of the trackballs
 static float turned[2];     // the part of a step that a turntable has gone
 static float aim[2][2];  // where each gun points, 0 to 1 across and down
 static bool clicks[2];  // whether the cabinet has buttons on player 1's L3 and R3, else the service and test switches
@@ -182,9 +184,11 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			const struct ArcField* f = &arcFields[k];
 			unsigned device = RETRO_DEVICE_JOYPAD, index = 0, id = 16;
 			const char* name = NULL;
+			if (arcGame.set->board == ARC_BOARD_KONAMIGV && (f->kind == ARC_FIELD_TRIGGER || f->kind == ARC_FIELD_POSITION)) continue;  // (its sensors: below)
 			if (arcGame.set->board == ARC_BOARD_TWINKLE && f->kind == ARC_FIELD_STICK_Y) continue;  // (its volumes: always all the way up)
 			switch (f->kind) {
-			case ARC_FIELD_TRACKBALL_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; break;
+			case ARC_FIELD_TRACKBALL_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Trackball X"; break;
+			case ARC_FIELD_TRACKBALL_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Trackball Y"; break;
 			case ARC_FIELD_UP: id = RETRO_DEVICE_ID_JOYPAD_UP; name = "Up"; break;
 			case ARC_FIELD_DOWN: id = RETRO_DEVICE_ID_JOYPAD_DOWN; name = "Down"; break;
 			case ARC_FIELD_LEFT: id = RETRO_DEVICE_ID_JOYPAD_LEFT; name = "Left"; break;
@@ -218,11 +222,17 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			list[n] = (struct retro_input_descriptor) { f->player, device, index, id, names[n] };
 			n++;
 			if (f->kind == ARC_FIELD_TRIGGER) list[n++] = (struct retro_input_descriptor) { f->player, device, index, RETRO_DEVICE_ID_JOYPAD_L2, "Brake" };
-			if (f->kind == ARC_FIELD_TRACKBALL_X) {  // (a turntable: the D-pad turns it too)
+			if (f->kind == ARC_FIELD_TRACKBALL_X && arcGame.set->board == ARC_BOARD_TWINKLE) {  // (a turntable: the D-pad turns it too)
 				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Turntable Left" };
 				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Turntable Right" };
 			}
 		}
+	}
+	if (!strcmp(arcGame.set->machine, "kdeadeye")) for (unsigned port = 0; port < 2; port++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Reload" };
+	if (!strcmp(arcGame.set->machine, "tmosh")) {
+		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Pulse Slower" };
+		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Pulse Faster" };
+		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Sweat" };
 	}
 	if (hasPanel()) {
 		static const char* const more[] = { "Panel Left", "Panel Right", "Press Key" };
@@ -269,11 +279,32 @@ static bool gun(struct Psx* p, retro_input_state_t state, unsigned port) {
 		aim[port][0] = ((float) atX + 32768) / 65535, aim[port][1] = ((float) atY + 32768) / 65535;
 	}
 	for (int k = 0; k < 2; k++) aim[port][k] = aim[port][k] < 0 ? 0 : aim[port][k] > 1 ? 1 : aim[port][k];
-	// (a ZN board's games are reloaded by a shot beside the screen)
-	bool const reloads = state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) != 0;
-	if (p->zn && (reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN)) && x == 0 && y == 0) boardGun(p, (int) port, -1, -1);
+	// (a ZN or GV board's games are reloaded by a shot beside the screen)
+	bool const reloads = state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) || (p->gv && state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A));
+	if ((p->gv && reloads) || ((p->zn || p->gv) && (reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN)) && x == 0 && y == 0)) boardGun(p, (int) port, -1, -1);
 	else boardGun(p, (int) port, aim[port][0], aim[port][1]);
 	return reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
+}
+
+// Konami's GV: trackballs by the left stick or a mouse, and a player's pulse and sweat
+static void readGv(struct Psx* p, retro_input_state_t state) {
+	for (unsigned port = 0; port < 2; port++) {
+		int steps[2];
+		for (int k = 0; k < 2; k++) {
+			float v = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, k ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X) / 32767.0f;
+			if (v > -0.08f && v < 0.08f) v = 0;
+			rolled[port][k] += v * 24;
+			steps[k] = (int) rolled[port][k];
+			rolled[port][k] -= (float) steps[k];
+			steps[k] += state(port, RETRO_DEVICE_MOUSE, 0, k ? RETRO_DEVICE_ID_MOUSE_Y : RETRO_DEVICE_ID_MOUSE_X);
+		}
+		gvRoll(p, (int) port, steps[0], steps[1]);
+	}
+	// (L2 and R2 take the pulse from 80 beats a minute to 50 or 150)
+	bool const slower = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2), faster = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
+	float const sweat = (float) -state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) / 32767.0f;
+	gvAnalog(p, 0, slower == faster ? 80 : slower ? 50 : 150);
+	gvAnalog(p, 1, sweat < 0.08f ? 0 : sweat >= 1 ? 128 : (uint8_t) (sweat * 128));
 }
 
 void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_state_t state, bool dpad) {
@@ -301,6 +332,7 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 		}
 		boardInput(p, (int) port, held);
 	}
+	if (p->gv) readGv(p, state);
 	const struct ArcInputList* in = &arcInputs[arcGame.set->inputs];
 	for (int i = in->first; i < in->first + in->count; i++) {
 		const char* tag = arcStrings[arcPorts[i].tag];
