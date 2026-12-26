@@ -36,8 +36,7 @@ void boardState(struct Psx* p, struct SaveState* s) {
 	if (p->zn) znState(p, s); else if (p->sys12) sys12State(p, s); else if (p->sys11) sys11State(p, s); else sys573State(p, s);
 }
 void boardRun(struct Psx* p) {
-	if (p->zn) return;
-	if (p->sys12) sys12Run(p); else if (p->sys11) sys11Run(p); else sys573Run(p);
+	if (p->zn) znRun(p); else if (p->sys12) sys12Run(p); else if (p->sys11) sys11Run(p); else sys573Run(p);
 }
 void boardVblank(struct Psx* p, bool in) {
 	if (p->sys12) sys12Vblank(p, in);
@@ -52,8 +51,7 @@ void boardOut(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	if (p->zn) znWrite(p, a, v, mask); else if (p->sys12) sys12Write(p, a, v, mask); else if (p->sys11) sys11Write(p, a, v, mask); else sys573Write(p, a, v, mask);
 }
 void boardAudio(struct Psx* p, int16_t* samples, int n) {
-	if (p->zn) return;
-	if (p->sys12) sys12Audio(p, samples, n); else if (p->sys11) sys11Audio(p, samples, n); else sys573Audio(p, samples, n);
+	if (p->zn) znAudio(p, samples, n); else if (p->sys12) sys12Audio(p, samples, n); else if (p->sys11) sys11Audio(p, samples, n); else sys573Audio(p, samples, n);
 }
 void boardInput(struct Psx* p, int player, uint32_t held) {
 	if (p->zn) znInput(p, player, held); else if (p->sys12) sys12Input(p, player, held); else if (p->sys11) sys11Input(p, player, held); else sys573Input(p, player, held);

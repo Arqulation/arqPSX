@@ -21,6 +21,9 @@ uint16_t znRead(struct Psx* p, uint32_t a);
 void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask);
 // A byte on the serial port: what comes back in out, and cycles until the processor asks for the next (0: it doesn't)
 int znSerial(struct Psx* p, uint8_t in, uint8_t* out);
+// The ROM board's own sound
+void znRun(struct Psx* p);
+void znAudio(struct Psx* p, int16_t* samples, int n);
 void znInput(struct Psx* p, int player, uint32_t held);
 int64_t znSettingsDirty(const struct Psx* p);
 bool znSaveSettings(struct Psx* p, const char* path);

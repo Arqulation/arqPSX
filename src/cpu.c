@@ -71,12 +71,12 @@ static uint32_t fetch(struct Psx* p, uint32_t address) {
 	c->absorb[c->absorbWhich] = 0;
 	c->absorbWhich = 0;
 	uint32_t physical = address & 0x1FFFFFFF;
-	if (physical >= 0x800000 && physical - 0x1FC00000 >= p->romSize) {
+	const uint8_t* memory = psxCode(p, physical);
+	if (!memory) {
 		// SPU and DMA registers read back like memory, so code runs from them (ps1-tests code-in-io).
 		p->cycles += 4;
 		return busRead32(p, address);
 	}
-	const uint8_t* memory = physical < 0x800000 ? p->ram + (physical & p->ramMask) : p->rom + (physical - 0x1FC00000);
 	uint32_t instr;
 	if (address >= 0xA0000000 || !(c->biu & 0x800)) {
 		memcpy(&instr, memory, 4);
@@ -845,7 +845,7 @@ void cpuStep(struct Psx* p) {
 		return;
 	}
 	uint32_t physical = pc & 0x1FFFFFFF;
-	if (physical >= 0x800000 && physical - 0x1FC00000 >= p->romSize &&
+	if (physical >= 0x800000 && !psxCode(p, physical) &&
 	    !(physical >= 0x1F801C00 && physical < 0x1F802000) && !(physical >= 0x1F801080 && physical < 0x1F801100)) {
 		// Instruction fetches from anywhere else, the scratchpad included, are bus errors.
 		EXCEPTION(EXC_IBE);

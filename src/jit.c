@@ -32,7 +32,7 @@ static bool special(struct Psx* p, uint32_t pc) {
 
 static bool fetchable(const struct Psx* p, uint32_t pc) {
 	uint32_t phys = pc & 0x1FFFFFFF;
-	return !(pc & 3) && pc < 0xA0000000 && (phys < 0x800000 || phys - 0x1FC00000 < p->romSize);
+	return !(pc & 3) && pc < 0xA0000000 && psxCode(p, phys);
 }
 
 static bool romUncached(const struct Psx* p, uint32_t pc) {
@@ -239,7 +239,7 @@ static bool fastMode(struct Psx* p) {
 static uint32_t fetchWord(struct Psx* p, uint32_t a) {
 	if (!romUncached(p, a) && cached(&p->cpu, a) && !fastMode(p)) return cachedWord(&p->cpu, a);
 	uint32_t phys = a & 0x1FFFFFFF, w;
-	memcpy(&w, phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->rom + (phys - 0x1FC00000), 4);
+	memcpy(&w, psxCode(p, phys), 4);
 	return w;
 }
 
@@ -918,7 +918,7 @@ static bool touchStale(struct Psx* p, struct Jit* j, uint32_t pc, uint32_t end) 
 		if (!stale) continue;
 		if (cached(c, stale)) {
 			uint32_t phys = line & 0x1FFFFFFF;
-			const uint8_t* memory = phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->rom + (phys - 0x1FC00000);
+			const uint8_t* memory = psxCode(p, phys);
 			int first = line == (pc & ~15u) ? (int) ((pc >> 2) & 3) : 0;
 			if (stale == line) {
 				// The block's own line: it runs as compiled when the words it fetches are cached as they are in

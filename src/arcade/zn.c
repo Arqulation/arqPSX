@@ -5,6 +5,7 @@
 
 #include "arcade/namco.h"
 #include "arcade/sets.h"
+#include "arcade/znqsound.h"
 #include "psx.h"
 
 #include <stdio.h>
@@ -17,6 +18,8 @@ enum {
 	WINDOW = 0x800000,
 };
 
+enum Maker { TECMO, CAPCOM };
+
 struct Key {
 	uint8_t boxes[8][8];  // for each bit of a byte, what each bit of the state turns into when a 0 comes in
 	uint8_t state;
@@ -24,8 +27,10 @@ struct Key {
 };
 
 struct Zn {
-	const uint8_t* banked;
-	uint32_t bankedSize;
+	enum Maker maker;
+	const uint8_t *banked, *country;
+	uint32_t bankedSize, countrySize;
+	struct ZnQsound* qsound;
 	struct Key keys[2];  // the main board's and the game's
 	struct NamcoEeprom eeprom;
 	uint32_t held[4];
@@ -119,13 +124,21 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 	static const char* const ports[8] = { "P1", "P2", "SERVICE", "SYSTEM", "P3", "P4" };
 	struct Zn* s = p->zn;
 	if (a < 0x1F800000) {
-		uint32_t const at = s->bank * WINDOW + (a & (WINDOW - 1));
+		uint32_t at = s->bank * WINDOW + (a & (WINDOW - 1));
+		// (Capcom's has its first 4 MB always there, and 4 of the rest after them)
+		if (s->maker == CAPCOM) at = a & 0x400000 ? 0x400000 * (s->bank + 1) + (a & 0x3FFFFF) : a & 0x3FFFFF;
 		return at + 1 < s->bankedSize ? (uint16_t) (s->banked[at] | s->banked[at + 1] << 8) : 0xFFFF;
 	}
 	if (a >= 0x1FAF0000 && a < 0x1FAF0800) {
 		return (uint16_t) (namcoEepromRead(&s->eeprom, p->cycles, a) | namcoEepromRead(&s->eeprom, p->cycles, a + 1) << 8);
 	}
+	if (s->maker == CAPCOM && a >= 0x1FB80000) {
+		uint32_t const at = a & 0x7FFFF;
+		return at + 1 < s->countrySize ? (uint16_t) (s->country[at] | s->country[at + 1] << 8) : 0xFFFF;
+	}
 	switch (a) {
+	case 0x1FB40010: if (s->maker == CAPCOM) return (uint16_t) namcoPort("KICK1", 0xFF, s->held, 0); break;
+	case 0x1FB40020: if (s->maker == CAPCOM) return (uint16_t) namcoPort("KICK2", 0xFF, s->held, 0); break;
 	case 0x1FA00000: case 0x1FA00100: case 0x1FA00200: case 0x1FA00300: case 0x1FA10000: case 0x1FA10100:
 		return (uint16_t) namcoPort(ports[(a >> 14 & 4) | (a >> 8 & 3)], 0xFF, s->held, 0);
 	// (the board's own number, 1; 2 MB of VRAM or 1; and 4 MB of RAM)
@@ -147,11 +160,25 @@ void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		choose(p, (uint8_t) v);
 	} else if (a == 0x1FA20000 && (mask & 0xFF)) {
 		s->coins = (uint8_t) v;
-	} else if (a == 0x1FB00006 && (mask & 0xFF)) {
+	} else if (s->maker == TECMO && a == 0x1FB00006 && (mask & 0xFF)) {
 		s->bank = v & 0xFF;
+	} else if (s->maker == CAPCOM && a == 0x1FB00000 && (mask & 0xFF)) {
+		s->bank = v & 15;
+	} else if (s->maker == CAPCOM && a == 0x1FB60000 && (mask & 0xFF)) {
+		if (s->qsound) znqSend(s->qsound, p->cycles, (uint8_t) v);
 	} else if (s->log && (a & ~2u) != 0x1FA30000) {
 		fprintf(stderr, "zn: writes %08x = %04x at %08x\n", a, v, p->cpu.pc);
 	}
+}
+
+void znRun(struct Psx* p) {
+	if (p->zn->qsound) znqRun(p->zn->qsound, p->cycles);
+}
+void znAudio(struct Psx* p, int16_t* samples, int n) {
+	if (!p->zn->qsound) return;
+	// (beside the QSound, the PlayStation's own sound is at 0.35 of its level, by MAME's notes)
+	for (int i = 0; i < n * 2; i++) samples[i] = (int16_t) (samples[i] * 90 / 256);
+	znqMix(p->zn->qsound, p->cycles, samples, n);
 }
 
 void znInput(struct Psx* p, int player, uint32_t held) {
@@ -166,6 +193,7 @@ void znReset(struct Psx* p) {
 	s->select = s->coins = s->at = s->count = 0;
 	for (int i = 0; i < 2; i++) s->keys[i].state = 0xFC;
 	s->eeprom.busy = 0;
+	if (s->qsound) znqReset(s->qsound, p->cycles);
 }
 
 bool znStart(struct Psx* p, char* problem, size_t size) {
@@ -174,7 +202,13 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 		snprintf(problem, size, "it has no program");
 		return false;
 	}
-	if (strcmp(arcGame.set->machine, "coh1002m") && strcmp(arcGame.set->machine, "coh1002ml")) {
+	static const struct { const char* machine; enum Maker maker; int megabytes, clock; } machines[] = {
+		{ "coh1002m", TECMO, 2, 100 }, { "coh1002ml", TECMO, 2, 100 },
+		{ "coh1000c", CAPCOM, 1, 100 }, { "coh1002c", CAPCOM, 2, 100 }, { "coh3002c", CAPCOM, 2, 148 },
+	};
+	size_t kind = 0;
+	while (kind < sizeof machines / sizeof *machines && strcmp(arcGame.set->machine, machines[kind].machine)) kind++;
+	if (kind == sizeof machines / sizeof *machines) {
 		snprintf(problem, size, "its ROM board isn't emulated yet");
 		return false;
 	}
@@ -182,22 +216,36 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 	if (!s) return false;
 	p->zn = s;
 	p->board = p->boardHigh = true;
+	s->maker = machines[kind].maker;
 	s->banked = banked->data, s->bankedSize = banked->size;
+	const struct ArcMemory* country = arcMemory("countryrom");
+	if (country && country->size) {
+		s->country = country->data, s->countrySize = country->size;
+		p->boardCode = country->data, p->boardCodeAt = 0x1FB80000, p->boardCodeSize = country->size;
+	}
+	if (s->maker == CAPCOM) s->qsound = znqCreate(p->cycles);
 	keyFit(&s->keys[0], arcMemory("cat702_1"));
 	keyFit(&s->keys[1], arcMemory("cat702_2"));
 	memset(s->eeprom.data, 0xFF, sizeof s->eeprom.data);
 	const struct ArcMemory* settings = arcMemory("at28c16");
 	if (settings && settings->size == sizeof s->eeprom.data) memcpy(s->eeprom.data, settings->data, sizeof s->eeprom.data);
 	s->log = getenv("PSX_ARCLOG") != NULL;
+	spuSetBoard(p);
 	psxBoardRom(p, program->data, program->size);
 	psxRamMegabytes(p, 4);
-	p->gpu.rowMask = 1023;  // (2 MB of VRAM; the software renderer at 1x draws it)
+	if (machines[kind].megabytes == 2) p->gpu.rowMask = 1023;  // (2 MB of VRAM; the software renderer at 1x draws it)
 	p->softScale = 1;
+	p->boardClock = p->cpuClock = machines[kind].clock;  // (the ZN-2's CPU runs at 50 MHz)
 	return true;
 }
 
 void znStop(struct Psx* p) {
 	if (!p->zn) return;
+	spuSetBoard(NULL);
+	znqDestroy(p->zn->qsound);
+	p->boardClock = 0;
+	p->boardCodeSize = 0;
+	p->cpuClock = 100;
 	free(p->zn);
 	p->zn = NULL;
 	p->board = p->boardHigh = false;
@@ -216,6 +264,7 @@ void znState(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->send);
 	STATE(s, b->at);
 	STATE(s, b->count);
+	if (b->qsound) znqState(b->qsound, s, p->cycles);
 	if (!s->load || !s->data) return;
 	b->bank &= 0xFF;
 	namcoEepromLoaded(&b->eeprom, p->cycles);

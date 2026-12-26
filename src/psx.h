@@ -275,6 +275,7 @@ struct Psx {
 	uint32_t skipDecided;
 	bool picture565;   // the picture's pixels are RGB565 (rows of FB_WIDTH of them), not XRGB8888
 	int mode;  // MODE_*, from PSX_MODE (fast, balanced or exact) or the frontend
+	int boardClock;  // an arcade board's own CPU clock, percent of a console's (0: the same)
 	int cpuClock;  // the CPU's clock, percent of the hardware's
 	int cdReadSpeed, cdSeekSpeed;  // data reads/seeks this many times faster (1: hardware; seek 0: Instant)
 	bool cdMute;  // the CD's own audio (CD-DA and XA) silent
@@ -286,6 +287,9 @@ struct Psx {
 	struct Sys11* sys11;
 	struct Sys12* sys12;
 	struct Zn* zn;
+	// A ROM of the board's besides, which its programs run from: its physical address, and its bytes (0: none)
+	const uint8_t* boardCode;
+	uint32_t boardCodeAt, boardCodeSize;
 	bool boardHigh;  // the arcade board has 1FA00000 to 1FBFFFFF too
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began
@@ -417,6 +421,13 @@ void jitRom(struct Psx* p);
 // A development console's 8 MB of RAM, or the 2 MB (restart)
 void psxRam8(struct Psx* p, bool on);
 void psxRamMegabytes(struct Psx* p, int megabytes);  // 2, 4 (an arcade board's) or 8
+// The memory at a physical address that programs run from (its icache line is whole there), NULL for anywhere else
+static inline const uint8_t* psxCode(const struct Psx* p, uint32_t physical) {
+	if (physical < 0x800000) return p->ram + (physical & p->ramMask);
+	if (physical - 0x1FC00000 < p->romSize) return p->rom + (physical - 0x1FC00000);
+	if (physical - p->boardCodeAt < p->boardCodeSize) return p->boardCode + (physical - p->boardCodeAt);
+	return NULL;
+}
 // A board's program ROM in the BIOS's place, repeated until it fills BOARD_ROM_SIZE
 void psxBoardRom(struct Psx* p, const uint8_t* data, size_t size);
 bool jitRun(struct Psx* p, int64_t until);

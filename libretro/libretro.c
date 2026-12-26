@@ -816,6 +816,7 @@ static void liveOptions(void) {
 	psx->cdMute = audio && !strcmp(audio, "Off");
 	const char* clock = optionValue(environ_cb, "arq_psx_clock");
 	psx->cpuClock = clock && atoi(clock) >= 50 ? atoi(clock) : 100;
+	if (psx->boardClock) psx->cpuClock = psx->cpuClock * psx->boardClock / 100;
 	int wide = widescreen();
 	GTE_SetWidescreen(wide >= 0 ? widescreens[wide].q16 : 0);
 	char modes[64] = "";
