@@ -213,7 +213,12 @@ static void run(struct Psx* p, int channel) {
 	if (channel == OTC) {
 		clocks = words;
 	}
-	if (sync == 0) {
+	if (channel == PIO && p->sys12) {
+		// System 12's ROMs give their words as they're ready, and the CPU goes on: some games only turn the interrupt
+		// for its end on once it runs. (Eight cycles a word, over a bus of 16 bits; it hasn't been measured.)
+		d->doneAt[channel] = p->cycles + (int64_t) words * 8;
+		psxSchedule(p, d->doneAt[channel]);
+	} else if (sync == 0) {
 		// Immediate transfers hold the CPU.
 		p->cycles += clocks;
 		finish(p, channel);
@@ -378,6 +383,12 @@ void dmaWrite(struct Psx* p, uint32_t address, uint32_t value) {
 		p->cycles = d->doneAt[GPU];
 		d->doneAt[GPU] = 0;
 		finish(p, GPU);
+	}
+	if (channel == PIO && p->sys12 && d->doneAt[PIO] > p->cycles) {
+		// (and for System 12's ROMs, which a loader gives one transfer after another without asking if the last is done)
+		p->cycles = d->doneAt[PIO];
+		d->doneAt[PIO] = 0;
+		finish(p, PIO);
 	}
 	switch (address & 0xC) {
 	case 0: d->madr[channel] = value & 0xFFFFFF; break;

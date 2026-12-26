@@ -24,6 +24,16 @@ enum {
 enum { VBLANK_PIN = 1, CLOCK_SERIAL = 1 };
 enum Banks { BANK_WHOLE, BANK_PARTS };
 
+// The kart game's link board: an H8/3002 of its own at 14.7456 MHz, whose program the game puts in the 64 KB they share.
+// Nothing is at the other end of its cable
+struct Link {
+	struct H8 chip;
+	int64_t at;                    // the CPU's cycle at the chip's cycle 0
+	uint8_t ram[0x20000], small[0x400];  // (big-endian, as the chip has them; the first 64 KB are shared)
+	uint16_t registers[64];
+	bool runs;
+};
+
 struct Sys12 {
 	struct H8 chip;
 	struct NamcoVoices voices;
@@ -40,7 +50,8 @@ struct Sys12 {
 	uint8_t clockBit, clockRegs[7];
 	int64_t clockBase, clockAt;  // the seconds since 1970 it showed at a cycle
 	// Not in the state:
-	struct H8Bus bus;
+	struct Link* link;
+	struct H8Bus bus, linkBus;
 	const uint8_t *program, *banked;
 	uint32_t programSize, bankedSize;
 	uint32_t dmaAt;
@@ -155,7 +166,69 @@ static uint16_t chipAnalog(unsigned channel) {
 	return channel < 4 ? (uint16_t) namcoPort(tags[channel], 0, machine->sys12->held, 0) : 0;
 }
 
+static uint8_t* linkByte(uint32_t a) {
+	struct Link* l = machine->sys12->link;
+	if (a < 0x20000) return &l->ram[a];
+	if (a >= 0x200000 && a < 0x200200) return &l->small[a & 0x1FF];
+	if (a >= 0x400000 && a < 0x420000) return &l->small[0x200 | (a >> 11 & 0x1E0) | (a & 0x1F)];
+	return NULL;
+}
+static uint8_t linkRead(uint32_t a) {
+	const uint8_t* at = linkByte(a);
+	return at ? *at : 0;
+}
+static void linkWrite(uint32_t a, uint8_t v) {
+	uint8_t* at = linkByte(a);
+	if (at) *at = v;
+}
+static uint8_t linkIn(enum H8Port port) {
+	(void) port;
+	return 0xFF;
+}
+static void linkOut(enum H8Port port, uint8_t data) {
+	(void) port, (void) data;
+}
+static void linkRun(struct Psx* p) {
+	struct Link* l = p->sys12->link;
+	if (!l || !l->runs) return;
+	machine = p;
+	int64_t const to = (p->cycles - l->at) * 64 / 147;
+	if (to > l->chip.clock) h8Run(&l->chip, &p->sys12->linkBus, to);
+}
+static bool linkHas(uint32_t a) {
+	return (a >= 0x1F780000 && a < 0x1F790000) || (a >= 0x1F796000 && a < 0x1F796040) || (a >= 0x1F797000 && a < 0x1F797004);
+}
+static uint16_t* linkRegister(struct Link* l, uint32_t a) {
+	return &l->registers[(a >> 1 & 31) | (a & 0x1000 ? 32 : 0)];
+}
+static uint16_t linkSharedRead(struct Psx* p, uint32_t a) {
+	struct Link* l = p->sys12->link;
+	linkRun(p);
+	if (a >= 0x1F790000) return *linkRegister(l, a);
+	return (uint16_t) (l->ram[a & 0xFFFE] << 8 | l->ram[(a & 0xFFFE) + 1]);
+}
+static void linkSharedWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
+	struct Link* l = p->sys12->link;
+	linkRun(p);
+	if (a < 0x1F790000) {
+		uint8_t* const to = &l->ram[a & 0xFFFE];
+		if (mask & 0xFF00) to[0] = (uint8_t) (v >> 8);
+		if (mask & 0xFF) to[1] = (uint8_t) v;
+	} else if (a < 0x1F796004) {  // the first stops the chip, the second lets it go
+		bool const runs = a & 2;
+		if (runs && !l->runs) {
+			h8Power(&l->chip, H8_3002);
+			l->at = p->cycles;
+		}
+		l->runs = runs;
+	} else {
+		uint16_t* const to = linkRegister(l, a);
+		*to = (uint16_t) ((*to & ~mask) | (v & mask));
+	}
+}
+
 void sys12Run(struct Psx* p) {
+	linkRun(p);
 	struct Sys12* s = p->sys12;
 	machine = p;
 	int64_t const to = (p->cycles - s->chipAt) / CHIP_CYCLE;
@@ -201,6 +274,7 @@ uint16_t sys12Read(struct Psx* p, uint32_t a) {
 			return 0;
 		}
 	}
+	if (s->link && linkHas(a)) return linkSharedRead(p, a);
 	if (a >= 0x1FA00000) return s->banked ? romWord(s->banked, s->bankedSize, s->bank * WINDOW + (a & (WINDOW - 1))) : 0xFFFF;
 	if (a >= 0x1F080000 && a < 0x1F084000) {
 		sys12Run(p);
@@ -212,12 +286,14 @@ uint16_t sys12Read(struct Psx* p, uint32_t a) {
 		return (n & 3) == 0 ? s->gun[at] : (n & 3) == 1 ? 0 : (uint16_t) (s->gun[at + 1] + (n & 1));
 	}
 	if (s->log && a >= 0x1F000004) fprintf(stderr, "sys12: reads %08x at %08x\n", a, p->cpu.pc);
-	return 0xFFFF;
+	return 0;  // (a game that writes a zero past the EEPROM's end waits for it to be there)
 }
 
 void sys12Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	struct Sys12* s = p->sys12;
-	if (a >= 0x1F080000 && a < 0x1F084000) {
+	if (s->link && linkHas(a)) {
+		linkSharedWrite(p, a, v, mask);
+	} else if (a >= 0x1F080000 && a < 0x1F084000) {
 		sys12Run(p);
 		uint16_t* const to = &s->shared[(a & 0x3FFF) >> 1];
 		*to = (uint16_t) ((*to & ~mask) | (v & mask));
@@ -248,7 +324,7 @@ void sys12DmaStart(struct Psx* p) {
 	struct Sys12* s = p->sys12;
 	uint32_t const offset = s->tagDma ? s->tagOffset : s->dmaOffset;
 	// (the program's own ROM by the offset's top bit, or by where the expansion bus is set to be)
-	if (offset >> 31 || p->memControl[0] == 0x1F300000) {
+	if (offset >> 31 || (p->memControl[0] & 0xFFFFFF) == 0x300000) {
 		s->dmaFrom = s->program, s->dmaSize = s->programSize;
 		s->dmaAt = offset & 0xFFFFFF;
 	} else {
@@ -303,6 +379,7 @@ void sys12Reset(struct Psx* p) {
 	s->eeprom.busy = 0;
 	s->chipAt = p->cycles;
 	h8Power(&s->chip, H8_3002);
+	if (s->link) memset(s->link, 0, sizeof *s->link);
 	namcoVoicesReset(&s->voices, p->cycles);
 	// (the CPU boards of most games start with twelve bytes of the program in RAM, and it isn't known what puts them there)
 	if (s->copies && s->programSize >= 0x2028C) memcpy(p->ram + 0x10000, s->program + 0x20280, 12);
@@ -346,6 +423,16 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 		.analog = chipAnalog, .clocked = serialClock,
 		.clockUp = { 147, 0 }, .clockDown = { 16, 0 },  // (the first line's clock is an eighth of 14.7456 MHz)
 	};
+	if (!strcmp(arcGame.set->machine, "kartduel")) {
+		s->link = calloc(1, sizeof *s->link);
+		if (!s->link) {
+			sys12Stop(p);
+			return false;
+		}
+		s->linkBus = (struct H8Bus) { .rom = s->link->ram, .romMask = 0xFFFF, .read = linkRead, .write = linkWrite, .in = linkIn, .out = linkOut };
+	}
+	const struct ArcMemory* settings = arcMemory("at28c16");  // (some sets have what the board's EEPROM left the factory with)
+	if (settings && settings->size == sizeof s->eeprom.data) memcpy(s->eeprom.data, settings->data, sizeof s->eeprom.data);
 	s->log = getenv("PSX_ARCLOG") != NULL;
 	spuSetBoard(p);
 	psxBoardRom(p, program->data, program->size);
@@ -358,6 +445,7 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 void sys12Stop(struct Psx* p) {
 	if (!p->sys12) return;
 	spuSetBoard(NULL);
+	free(p->sys12->link);
 	free(p->sys12);
 	p->sys12 = NULL;
 	p->board = p->boardHigh = false;
@@ -388,10 +476,23 @@ void sys12State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->clockRegs);
 	STATE(s, b->clockBase);
 	STATE(s, b->clockAt);
+	if (b->link) {
+		STATE(s, b->link->chip);
+		STATE(s, b->link->at);
+		STATE(s, b->link->ram);
+		STATE(s, b->link->small);
+		STATE(s, b->link->registers);
+		STATE(s, b->link->runs);
+	}
 	namcoVoicesKept(&b->voices, s);
 	if (!s->load || !s->data) return;
 	STATE_BOOLS(&b->tagDma, &b->vblank, &b->clockOn, &b->clockLine);
 	h8Loaded(&b->chip, H8_3002);
+	if (b->link) {
+		STATE_BOOLS(&b->link->runs);
+		h8Loaded(&b->link->chip, H8_3002);
+		b->link->at = p->cycles - stateClamp(p->cycles - b->link->at, 0, (int64_t) 1 << 56);
+	}
 	namcoVoicesLoaded(&b->voices, p->cycles);
 	namcoEepromLoaded(&b->eeprom, p->cycles);
 	b->chipAt = p->cycles - stateClamp(p->cycles - b->chipAt, 0, (int64_t) 1 << 56);
