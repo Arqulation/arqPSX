@@ -21,7 +21,7 @@ MAME = "0.289"
 
 # The boards: arqPSX's name for each (enum ArcBoardId) and the MAME files that list its sets.
 DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
-           ("NAMCOS12", ["src/mame/namco/namcos12.cpp"])]
+           ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"])]
 
 # How each load macro spreads a file: bytes at a time, reversed or not, bytes passed over after each group.
 LOADS = {
@@ -169,7 +169,7 @@ def memories(body, macros, constants, bioses, default):
 		elif name == "DISK_REGION":
 			rows = []
 			out.append([text_of(args[0]), 0, 0, False, rows])
-		elif name == "DISK_IMAGE_READONLY":
+		elif name in ("DISK_IMAGE_READONLY", "DISK_IMAGE"):
 			m = re.search(r"SHA1\((\w{8})", args[2])
 			rows.append([int(m.group(1), 16) if m else 0, strings.add(text_of(args[0])), 0, 0, 0, "DISC", 1, 0,
 				"0" if m else "ARC_ROM_NODUMP", 0])
@@ -228,6 +228,8 @@ def ports_of(name, blocks, macros, constants):
 				have[port] = []
 		elif macro == "PORT_BIT":
 			mask, word = number(args[0], constants), args[2].replace("IPT_", "")
+			if word == "START":  # (whose it is comes in a PORT_PLAYER)
+				word = "START1"
 			m = re.fullmatch(r"(BUTTON|START|COIN|SERVICE)(\d+)", word)
 			if not m and word not in KINDS:
 				sys.exit("mksets: a kind of input it doesn't know: " + word)

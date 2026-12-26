@@ -67,6 +67,7 @@ add_library(arq_psx STATIC
 	src/arcade/digital.c
 	src/arcade/namcos11.c
 	src/arcade/namcos12.c
+	src/arcade/zn.c
 	src/arcade/namco.c
 	src/arcade/reader.c
 	src/arcade/sets.c

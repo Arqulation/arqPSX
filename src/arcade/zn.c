@@ -1,0 +1,232 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "arcade/zn.h"
+
+#include "arcade/namco.h"
+#include "arcade/sets.h"
+#include "psx.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+	SELECT_MAIN = 4, SELECT_GAME = 8, SELECT_ANALOG = 0x10, SELECT_BALL = 0x20, SELECT_NONE = 0x8C,
+	READY_TIME = 1693,  // the processor's answer is ready 50 us after it's chosen, and after each byte
+	WINDOW = 0x800000,
+};
+
+struct Key {
+	uint8_t boxes[8][8];  // for each bit of a byte, what each bit of the state turns into when a 0 comes in
+	uint8_t state;
+	bool fitted;
+};
+
+struct Zn {
+	const uint8_t* banked;
+	uint32_t bankedSize;
+	struct Key keys[2];  // the main board's and the game's
+	struct NamcoEeprom eeprom;
+	uint32_t held[4];
+	uint32_t bank;
+	uint8_t select, coins;
+	uint8_t send[9], at, count;  // the processor's answer: its place, and how many follow the first
+	bool log;
+};
+
+// --- the security chips
+
+static uint8_t through(const uint8_t box[8], uint8_t state) {
+	uint8_t r = 0;
+	for (int i = 0; i < 8; i++) if (state >> i & 1) r ^= box[i];
+	return r;
+}
+
+// Each bit's box follows from the one before it: moved along a bit, and each value doubled in the chip's field
+static void keyFit(struct Key* k, const struct ArcMemory* m) {
+	k->fitted = m && m->size == 8;
+	if (!k->fitted) return;
+	memcpy(k->boxes[0], m->data, 8);
+	for (int n = 1; n < 8; n++) {
+		for (int i = 0; i < 8; i++) {
+			uint8_t const v = k->boxes[n - 1][(i - 1) & 7];
+			k->boxes[n][i] = (uint8_t) (v << 1 | ((v >> 7 ^ v >> 6) & 1));
+		}
+		k->boxes[n][7] ^= k->boxes[n][0];
+	}
+}
+
+static uint8_t keyByte(struct Key* k, uint8_t in) {
+	static const uint8_t first[8] = { 0xFF, 0xFE, 0xFC, 0xF8, 0xF0, 0xE0, 0xC0, 0x7F };
+	uint8_t out = 0;
+	k->state = through(first, k->state);
+	for (int n = 0; n < 8; n++) {
+		out |= k->state & (1 << n);
+		if (!(in >> n & 1)) k->state = through(k->boxes[n], k->state);
+	}
+	return out;
+}
+
+// --- the serial port
+
+static bool chosen(const struct Zn* s) {
+	return (s->select & SELECT_NONE) == SELECT_NONE;
+}
+
+static void choose(struct Psx* p, uint8_t v) {
+	struct Zn* s = p->zn;
+	uint8_t const was = s->select;
+	bool const wasChosen = chosen(s);
+	s->select = v;
+	for (int i = 0; i < 2; i++) {
+		if ((was & SELECT_MAIN << i) && !(v & SELECT_MAIN << i)) s->keys[i].state = 0xFC;
+	}
+	if (chosen(s) == wasChosen) return;
+	s->at = 0;
+	p->sio.dsrAt = p->sio.dsrUntil = 0;
+	if (!wasChosen) {
+		p->sio.dsrAt = p->cycles + READY_TIME;
+		psxSchedule(p, p->sio.dsrAt);
+	}
+}
+
+int znSerial(struct Psx* p, uint8_t in, uint8_t* out) {
+	struct Zn* s = p->zn;
+	for (int i = 0; i < 2; i++) {
+		if (s->keys[i].fitted && !(s->select & SELECT_MAIN << i)) *out &= keyByte(&s->keys[i], in);
+	}
+	if (!chosen(s)) return 0;
+	if (!s->at) {
+		memset(s->send, 0, sizeof s->send);
+		s->count = s->select & SELECT_ANALOG ? 8 : s->select & SELECT_BALL ? 6 : 1;
+		s->send[0] = (uint8_t) (s->count << 4 | (namcoPort("DSW", 0xFF, s->held, 0) & 15));
+		if (s->select & SELECT_ANALOG) {
+			memset(s->send + 1, 0xFF, 8);
+			s->send[1] = (uint8_t) namcoPort("ANALOG1", 0xFF, s->held, 0xFF);
+			s->send[2] = (uint8_t) namcoPort("ANALOG2", 0xFF, s->held, 0xFF);
+		}
+	}
+	*out &= s->at <= s->count && s->at < sizeof s->send ? s->send[s->at] : 0;
+	bool const more = s->at < s->count;
+	if (s->at < 255) s->at++;
+	return more ? READY_TIME : 0;
+}
+
+// --- the bus
+
+uint16_t znRead(struct Psx* p, uint32_t a) {
+	static const char* const ports[8] = { "P1", "P2", "SERVICE", "SYSTEM", "P3", "P4" };
+	struct Zn* s = p->zn;
+	if (a < 0x1F800000) {
+		uint32_t const at = s->bank * WINDOW + (a & (WINDOW - 1));
+		return at + 1 < s->bankedSize ? (uint16_t) (s->banked[at] | s->banked[at + 1] << 8) : 0xFFFF;
+	}
+	if (a >= 0x1FAF0000 && a < 0x1FAF0800) {
+		return (uint16_t) (namcoEepromRead(&s->eeprom, p->cycles, a) | namcoEepromRead(&s->eeprom, p->cycles, a + 1) << 8);
+	}
+	switch (a) {
+	case 0x1FA00000: case 0x1FA00100: case 0x1FA00200: case 0x1FA00300: case 0x1FA10000: case 0x1FA10100:
+		return (uint16_t) namcoPort(ports[(a >> 14 & 4) | (a >> 8 & 3)], 0xFF, s->held, 0);
+	// (the board's own number, 1; 2 MB of VRAM or 1; and 4 MB of RAM)
+	case 0x1FA10200: return 0x61 | (p->gpu.rowMask == 1023 ? 8 : 0);
+	case 0x1FA10300: return s->select;
+	case 0x1FA20000: return s->coins;
+	}
+	if (s->log && (a & ~0x1000Eu) != 0x1FA40000 && (a & ~0xEu) != 0x1FA30000) fprintf(stderr, "zn: reads %08x at %08x\n", a, p->cpu.pc);
+	return a >= 0x1FA30000 && a < 0x1FA40004 ? 0 : 0xFFFF;
+}
+
+void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
+	struct Zn* s = p->zn;
+	if (a >= 0x1FAF0000 && a < 0x1FAF0800) {
+		if (mask & 0xFF) namcoEepromWrite(&s->eeprom, p->cycles, a, (uint8_t) v);
+		if (mask >> 8) namcoEepromWrite(&s->eeprom, p->cycles, a + 1, (uint8_t) (v >> 8));
+	} else if (a == 0x1FA10300 && (mask & 0xFF)) {
+		sioRead(p, 0x1F801044, 2);  // (what it has sent by now)
+		choose(p, (uint8_t) v);
+	} else if (a == 0x1FA20000 && (mask & 0xFF)) {
+		s->coins = (uint8_t) v;
+	} else if (a == 0x1FB00006 && (mask & 0xFF)) {
+		s->bank = v & 0xFF;
+	} else if (s->log && (a & ~2u) != 0x1FA30000) {
+		fprintf(stderr, "zn: writes %08x = %04x at %08x\n", a, v, p->cpu.pc);
+	}
+}
+
+void znInput(struct Psx* p, int player, uint32_t held) {
+	p->zn->held[player & 3] = held;
+}
+
+// --- starting it, and what's kept
+
+void znReset(struct Psx* p) {
+	struct Zn* s = p->zn;
+	s->bank = 0;
+	s->select = s->coins = s->at = s->count = 0;
+	for (int i = 0; i < 2; i++) s->keys[i].state = 0xFC;
+	s->eeprom.busy = 0;
+}
+
+bool znStart(struct Psx* p, char* problem, size_t size) {
+	const struct ArcMemory *program = arcMemory("maincpu:rom"), *banked = arcMemory("bankedroms");
+	if (!program || !program->size || !banked || !banked->size) {
+		snprintf(problem, size, "it has no program");
+		return false;
+	}
+	if (strcmp(arcGame.set->machine, "coh1002m") && strcmp(arcGame.set->machine, "coh1002ml")) {
+		snprintf(problem, size, "its ROM board isn't emulated yet");
+		return false;
+	}
+	struct Zn* s = calloc(1, sizeof *s);
+	if (!s) return false;
+	p->zn = s;
+	p->board = p->boardHigh = true;
+	s->banked = banked->data, s->bankedSize = banked->size;
+	keyFit(&s->keys[0], arcMemory("cat702_1"));
+	keyFit(&s->keys[1], arcMemory("cat702_2"));
+	memset(s->eeprom.data, 0xFF, sizeof s->eeprom.data);
+	const struct ArcMemory* settings = arcMemory("at28c16");
+	if (settings && settings->size == sizeof s->eeprom.data) memcpy(s->eeprom.data, settings->data, sizeof s->eeprom.data);
+	s->log = getenv("PSX_ARCLOG") != NULL;
+	psxBoardRom(p, program->data, program->size);
+	psxRamMegabytes(p, 4);
+	p->gpu.rowMask = 1023;  // (2 MB of VRAM; the software renderer at 1x draws it)
+	p->softScale = 1;
+	return true;
+}
+
+void znStop(struct Psx* p) {
+	if (!p->zn) return;
+	free(p->zn);
+	p->zn = NULL;
+	p->board = p->boardHigh = false;
+}
+
+void znState(struct Psx* p, struct SaveState* s) {
+	struct Zn* b = p->zn;
+	STATE(s, b->keys[0].state);
+	STATE(s, b->keys[1].state);
+	STATE(s, b->eeprom.data);
+	STATE(s, b->eeprom.busy);
+	STATE(s, b->eeprom.last);
+	STATE(s, b->bank);
+	STATE(s, b->select);
+	STATE(s, b->coins);
+	STATE(s, b->send);
+	STATE(s, b->at);
+	STATE(s, b->count);
+	if (!s->load || !s->data) return;
+	b->bank &= 0xFF;
+	namcoEepromLoaded(&b->eeprom, p->cycles);
+}
+
+int64_t znSettingsDirty(const struct Psx* p) {
+	return namcoEepromDirty(&p->zn->eeprom, p->cycles);
+}
+bool znSaveSettings(struct Psx* p, const char* path) {
+	return namcoEepromSave(&p->zn->eeprom, "ZNSET", path);
+}
+bool znLoadSettings(struct Psx* p, const char* path) {
+	return namcoEepromLoad(&p->zn->eeprom, "ZNSET", path);
+}

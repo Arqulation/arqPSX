@@ -285,6 +285,7 @@ struct Psx {
 	struct Sys573* sys573;
 	struct Sys11* sys11;
 	struct Sys12* sys12;
+	struct Zn* zn;
 	bool boardHigh;  // the arcade board has 1FA00000 to 1FBFFFFF too
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began

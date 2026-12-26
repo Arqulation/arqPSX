@@ -4,6 +4,7 @@
 #include <string.h>
 #include "psx.h"
 #include "arcade/sys573.h"
+#include "arcade/zn.h"
 
 // SIO0: the controller and memory card port, a byte at a time. The pad's and the card's answers and
 // acknowledge delays follow Mednafen's frontio.cpp, gamepad.cpp and memcard.cpp
@@ -749,7 +750,7 @@ static void setDtr(struct Psx* p) {
 			if (was && !dtr && sub->dualShock) analogButton(sub);
 		}
 	}
-	if (!(s->control & 2)) {
+	if (!(s->control & 2) && !p->zn) {
 		s->dsrAt = 0;
 	}
 }
@@ -774,7 +775,8 @@ void sioRun(struct Psx* p) {
 		s->txBusy = false;
 		uint8_t out = 0xFF;
 		int delay = 0, d;
-		for (int i = 0; i < 2; i++) {
+		if (p->zn) delay = znSerial(p, s->txBuffer, &out);
+		for (int i = 0; i < 2 && !p->zn; i++) {
 			if (s->tap[i].on) {
 				if ((d = tapByte(s, i, s->txBuffer, &out))) delay = d;
 				continue;
@@ -798,7 +800,7 @@ void sioRun(struct Psx* p) {
 		startPending(p);
 	}
 	if (s->dsrAt && p->cycles >= s->dsrAt) {
-		s->dsrUntil = s->dsrAt + 32;
+		s->dsrUntil = s->dsrAt + (p->zn ? ZN_DSR : 32);
 		s->dsrAt = 0;
 		if (s->control & 0x1000) {
 			s->irq = true;
