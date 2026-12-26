@@ -6,6 +6,8 @@
 #include "arcade/files.h"
 #include "arcade/namco.h"
 #include "arcade/sets.h"
+#include "arcade/zn68k.h"
+#include "arcade/znfifo.h"
 #include "arcade/znfm.h"
 #include "arcade/znqsound.h"
 #include "arcade/znzoom.h"
@@ -23,7 +25,7 @@ enum {
 	FRAM = 0x200,
 };
 
-enum Maker { TECMO, CAPCOM, TAITO_FM, TAITO_ZOOM };  // (Taito's FX-1A and FX-1B)
+enum Maker { TECMO, CAPCOM, TAITO_FM, TAITO_ZOOM, RAIZING, ATLUS, VIDEO_SYSTEM };  // (Taito's FX-1A and FX-1B)
 
 struct Key {
 	uint8_t boxes[8][8];  // for each bit of a byte, what each bit of the state turns into when a 0 comes in
@@ -33,11 +35,13 @@ struct Key {
 
 struct Zn {
 	enum Maker maker;
-	const uint8_t *banked, *country;
-	uint32_t bankedSize, countrySize;
+	const uint8_t *banked, *country, *fixed;
+	uint32_t bankedSize, countrySize, fixedSize;
 	struct ZnQsound* qsound;
 	struct ZnFm* fm;
 	struct ZnZoom* zoom;
+	struct Zn68k* m68k;
+	struct ZnFifo* fifo;
 	struct Key keys[2];  // the main board's and the game's
 	struct NamcoEeprom eeprom;
 	uint8_t fram[FRAM];  // the FX-1B's settings
@@ -139,6 +143,10 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 	static const char* const ports[8] = { "P1", "P2", "SERVICE", "SYSTEM", "P3", "P4" };
 	struct Zn* s = p->zn;
 	if (a < 0x1F800000) {
+		if (s->fixed) {
+			uint32_t const from = a & (WINDOW - 1);
+			return from + 1 < s->fixedSize ? (uint16_t) (s->fixed[from] | s->fixed[from + 1] << 8) : 0xFFFF;
+		}
 		uint32_t at = (taito(s) ? s->bank & 3 : s->bank) * WINDOW + (a & (WINDOW - 1));
 		// (Capcom's has its first 4 MB always there, and 4 of the rest after them)
 		if (s->maker == CAPCOM) at = a & 0x400000 ? 0x400000 * (s->bank + 1) + (a & 0x3FFFFF) : a & 0x3FFFFF;
@@ -147,11 +155,17 @@ uint16_t znRead(struct Psx* p, uint32_t a) {
 	if (a >= 0x1FAF0000 && a < 0x1FAF0800) {
 		return (uint16_t) (namcoEepromRead(&s->eeprom, p->cycles, a) | namcoEepromRead(&s->eeprom, p->cycles, a + 1) << 8);
 	}
+	if (s->maker == VIDEO_SYSTEM && a >= 0x1FB00000) {
+		uint32_t const at = s->bank * 0x100000 + (a & 0xFFFFF);
+		return at + 1 < s->bankedSize ? (uint16_t) (s->banked[at] | s->banked[at + 1] << 8) : 0xFFFF;
+	}
 	if (s->maker == CAPCOM && a >= 0x1FB80000) {
 		uint32_t const at = a & 0x7FFFF;
 		return at + 1 < s->countrySize ? (uint16_t) (s->country[at] | s->country[at + 1] << 8) : 0xFFFF;
 	}
 	if (s->fm && a == 0x1FB80002) return znfRead(s->fm, p->cycles);
+	if (s->fifo && a == 0x1FB00000) return (uint16_t) (0xFF00 | znoTake(s->fifo, p->cycles));
+	if (s->fifo && a == 0x1FB00002) return (uint16_t) (znoStatus(s->fifo, p->cycles) << 8 | 0xFF);
 	if (s->maker == TAITO_ZOOM && a >= 0x1FB00000 && a < 0x1FB00400) return s->fram[a >> 1 & (FRAM - 1)];
 	if (s->zoom && a >= 0x1FBE0000 && a < 0x1FBE0200) return znzRead(s->zoom, p->cycles, (uint8_t) (a >> 1));
 	if (s->maker == TAITO_ZOOM && a == 0x1FBC0000) return 0;
@@ -177,10 +191,21 @@ void znWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	} else if (a == 0x1FA10300 && (mask & 0xFF)) {
 		sioRead(p, 0x1F801044, 2);  // (what it has sent by now)
 		choose(p, (uint8_t) v);
+		if (s->maker == RAIZING) s->bank = v & 3;
 	} else if (a == 0x1FA20000 && (mask & 0xFF)) {
 		s->coins = (uint8_t) v;
 	} else if (s->maker == TECMO && a == 0x1FB00006 && (mask & 0xFF)) {
 		s->bank = v & 0xFF;
+	} else if (s->maker == VIDEO_SYSTEM && a == 0x1FB00000 && (mask & 0xFF)) {
+		s->bank = v & 0xFF;
+	} else if (s->maker == ATLUS && a == 0x1FB00002 && (mask & 0xFF)) {
+		s->bank = v & 3;
+	} else if (s->fifo && a == 0x1FB00000 && (mask & 0xFF)) {
+		znoSend(s->fifo, p->cycles, (uint8_t) v);
+	} else if (s->m68k && a == 0x1FB00000) {
+		zn6Send(s->m68k, p->cycles, v & mask);
+	} else if (s->m68k && s->maker == RAIZING && a == 0x1FB00004) {
+		zn6Ask(s->m68k, p->cycles);
 	} else if (s->maker == CAPCOM && a == 0x1FB00000 && (mask & 0xFF)) {
 		s->bank = v & 15;
 	} else if (s->maker == CAPCOM && a == 0x1FB60000 && (mask & 0xFF)) {
@@ -217,15 +242,19 @@ void znRun(struct Psx* p) {
 	if (p->zn->qsound) znqRun(p->zn->qsound, p->cycles);
 	if (p->zn->fm) znfRun(p->zn->fm, p->cycles);
 	if (p->zn->zoom) znzRun(p->zn->zoom, p->cycles);
+	if (p->zn->m68k) zn6Run(p->zn->m68k, p->cycles);
+	if (p->zn->fifo) znoRun(p->zn->fifo, p->cycles);
 }
 void znAudio(struct Psx* p, int16_t* samples, int n) {
-	if (!p->zn->qsound && !p->zn->fm && !p->zn->zoom) return;
+	if (!p->zn->qsound && !p->zn->fm && !p->zn->zoom && !p->zn->m68k && !p->zn->fifo) return;
 	// (beside a board's own sound, the PlayStation's own sound is at 0.35 of its level, or 0.3, by MAME's notes)
 	int const level = p->zn->zoom ? 77 : 90;
 	for (int i = 0; i < n * 2; i++) samples[i] = (int16_t) (samples[i] * level / 256);
 	if (p->zn->qsound) znqMix(p->zn->qsound, p->cycles, samples, n);
 	if (p->zn->fm) znfMix(p->zn->fm, p->cycles, samples, n);
 	if (p->zn->zoom) znzMix(p->zn->zoom, p->cycles, samples, n);
+	if (p->zn->m68k) zn6Mix(p->zn->m68k, p->cycles, samples, n);
+	if (p->zn->fifo) znoMix(p->zn->fifo, p->cycles, samples, n);
 }
 
 void znInput(struct Psx* p, int player, uint32_t held) {
@@ -244,6 +273,8 @@ void znReset(struct Psx* p) {
 	if (s->qsound) znqReset(s->qsound, p->cycles);
 	if (s->fm) znfReset(s->fm, p->cycles);
 	if (s->zoom) znzReset(s->zoom, p->cycles);
+	if (s->m68k) zn6Reset(s->m68k, p->cycles);
+	if (s->fifo) znoReset(s->fifo, p->cycles);
 }
 
 bool znStart(struct Psx* p, char* problem, size_t size) {
@@ -253,9 +284,10 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 		return false;
 	}
 	static const struct { const char* machine; enum Maker maker; int megabytes, clock; } machines[] = {
-		{ "coh1002m", TECMO, 2, 100 }, { "coh1002ml", TECMO, 2, 100 },
+		{ "coh1002m", TECMO, 2, 100 }, { "coh1002ml", TECMO, 2, 100 }, { "cbaj", TECMO, 2, 100 },
 		{ "coh1000c", CAPCOM, 1, 100 }, { "coh1002c", CAPCOM, 2, 100 }, { "coh3002c", CAPCOM, 2, 148 },
 		{ "coh1000ta", TAITO_FM, 1, 100 }, { "coh1000tb", TAITO_ZOOM, 1, 100 }, { "coh1002tb", TAITO_ZOOM, 2, 100 },
+		{ "coh1002e", RAIZING, 2, 100 }, { "coh1001l", ATLUS, 2, 100 }, { "coh1002v", VIDEO_SYSTEM, 2, 100 },
 	};
 	size_t kind = 0;
 	while (kind < sizeof machines / sizeof *machines && strcmp(arcGame.set->machine, machines[kind].machine)) kind++;
@@ -277,6 +309,10 @@ bool znStart(struct Psx* p, char* problem, size_t size) {
 	if (s->maker == CAPCOM) s->qsound = znqCreate(p->cycles);
 	if (s->maker == TAITO_FM) s->fm = znfCreate(p->cycles);
 	if (s->maker == TAITO_ZOOM) s->zoom = znzCreate(p->cycles);
+	if (s->maker == RAIZING || s->maker == ATLUS) s->m68k = zn6Create(p->cycles, s->maker == ATLUS);
+	if (s->maker == TECMO) s->fifo = znoCreate(p->cycles);
+	const struct ArcMemory* fixed = arcMemory("fixedroms");
+	if (s->maker == VIDEO_SYSTEM && fixed) s->fixed = fixed->data, s->fixedSize = fixed->size;
 	keyFit(&s->keys[0], arcMemory("cat702_1"));
 	keyFit(&s->keys[1], arcMemory("cat702_2"));
 	memset(s->eeprom.data, 0xFF, sizeof s->eeprom.data);
@@ -299,6 +335,8 @@ void znStop(struct Psx* p) {
 	znqDestroy(p->zn->qsound);
 	znfDestroy(p->zn->fm);
 	znzDestroy(p->zn->zoom);
+	zn6Destroy(p->zn->m68k);
+	znoDestroy(p->zn->fifo);
 	p->boardClock = 0;
 	p->boardCodeSize = 0;
 	p->cpuClock = 100;
@@ -327,6 +365,8 @@ void znState(struct Psx* p, struct SaveState* s) {
 		STATE(s, b->fram);
 		znzState(b->zoom, s, p->cycles);
 	}
+	if (b->m68k) zn6State(b->m68k, s, p->cycles);
+	if (b->fifo) znoState(b->fifo, s, p->cycles);
 	if (!s->load || !s->data) return;
 	b->bank &= 0xFF;
 	b->fedAt = stateClamp(b->fedAt, 0, p->cycles);

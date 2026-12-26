@@ -68,7 +68,7 @@ add_library(arq_psx STATIC
 	src/arcade/namcos11.c
 	src/arcade/namcos12.c
 	src/arcade/zn.c
-	src/arcade/znqsound.c src/arcade/znfm.c src/arcade/znzoom.c
+	src/arcade/znqsound.c src/arcade/znfm.c src/arcade/znzoom.c src/arcade/zn68k.c src/arcade/znfifo.c
 	src/arcade/qsoundstand.c
 	src/arcade/namco.c
 	src/arcade/reader.c
@@ -83,7 +83,7 @@ target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulator
 # libchdr's miniz
 target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/libchdr/deps/miniz-3.1.1)
 find_package(Threads REQUIRED)
-target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro arqulators-archive arqulators-common arqulators-m37702 arqulators-c352 arqulators-h8 arqulators-z80 arqulators-qsound arqulators-opnb arqulators-mn10200 arqulators-zoom arqulators-ay8910 miniz m Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro arqulators-archive arqulators-common arqulators-m37702 arqulators-c352 arqulators-h8 arqulators-z80 arqulators-qsound arqulators-opnb arqulators-mn10200 arqulators-zoom arqulators-m68k arqulators-ymf271 arqulators-ymz280b arqulators-ay8910 miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(arq_psx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)
