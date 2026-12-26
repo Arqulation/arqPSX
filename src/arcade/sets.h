@@ -115,7 +115,7 @@ struct ArcInputList {
 	uint8_t count;
 };
 
-enum ArcBoardId { ARC_BOARD_NONE, ARC_BOARD_SYS573, ARC_BOARDS };
+enum ArcBoardId { ARC_BOARD_NONE, ARC_BOARD_SYS573, ARC_BOARD_NAMCOS11, ARC_BOARD_NAMCOS12, ARC_BOARDS };
 
 extern const struct ArcSet arcSets[];
 extern const int arcSetCount;

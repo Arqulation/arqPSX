@@ -6,6 +6,7 @@
 #include "arcade/atapi.h"
 #include "arcade/cartridge.h"
 #include "arcade/digital.h"
+#include "arcade/files.h"
 #include "arcade/reader.h"
 #include "arcade/sets.h"
 #include "inplace.h"
@@ -625,6 +626,7 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	struct Sys573* s = calloc(1, sizeof *s);
 	if (!s) return false;
 	p->sys573 = s;
+	p->board = true;
 	for (int i = 0; i < 8; i++) {
 		const struct ArcMemory* m = arcMemory(chips[i]);
 		if (!(s->flash[i].data = malloc(FLASH_SIZE))) {
@@ -710,6 +712,7 @@ void sys573Stop(struct Psx* p) {
 	if (p->sys573->drive.disc) discClose(p->sys573->drive.disc);
 	free(p->sys573);
 	p->sys573 = NULL;
+	p->board = false;
 }
 
 bool sys573Cards(const struct Psx* p) {
@@ -792,18 +795,7 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	for (int i = 0; i < 2; i++) if (b->stage[i].answering > STAGE_ANSWER) b->stage[i].answering = 0;
 }
 
-// --- its files: written beside and then put in place, so that one that's cut short loses nothing
-
-static FILE* begin(const char* path, char* beside, size_t size) {
-	if ((size_t) snprintf(beside, size, "%s.new", path) >= size) return NULL;
-	return arqFopen(beside, "wb");
-}
-static bool finish(FILE* f, bool good, const char* beside, const char* path) {
-	if (fclose(f)) good = false;
-	if (good) good = !rename(beside, path);
-	if (!good) remove(beside);
-	return good;
-}
+// --- its files
 
 struct Settings {
 	char magic[8], set[16];
@@ -847,8 +839,8 @@ bool sys573SaveSettings(struct Psx* p, const char* path) {
 		}
 	}
 	char beside[4096];
-	FILE* f = begin(path, beside, sizeof beside);
-	if (!f || !finish(f, fwrite(&k, sizeof k, 1, f) == 1, beside, path)) return false;
+	FILE* f = arcFileBegin(path, beside, sizeof beside);
+	if (!f || !arcFileFinish(f, fwrite(&k, sizeof k, 1, f) == 1, beside, path)) return false;
 	s->settingsDirty = false;
 	return true;
 }
@@ -907,7 +899,7 @@ bool sys573SaveFlash(struct Psx* p, const char* path) {
 	struct FlashHead h = { .magic = "573ROM1", .chips = (uint32_t) (8 + s->cardChips[0] + s->cardChips[1]) };
 	snprintf(h.set, sizeof h.set, "%s", arcGame.set->name);
 	char beside[4096];
-	FILE* f = begin(path, beside, sizeof beside);
+	FILE* f = arcFileBegin(path, beside, sizeof beside);
 	if (!f) return false;
 	bool good = fwrite(&h, sizeof h, 1, f) == 1;
 	for (int i = 0; i < (int) h.chips && good; i++) {
@@ -917,7 +909,7 @@ bool sys573SaveFlash(struct Psx* p, const char* path) {
 		good = fwrite(&map, sizeof map, 1, f) == 1;
 		for (int k = 0; k < SECTORS && good; k++) if (map >> k & 1) good = fwrite(d + k * FLASH_SECTOR, FLASH_SECTOR, 1, f) == 1;
 	}
-	if (!finish(f, good, beside, path)) return false;
+	if (!arcFileFinish(f, good, beside, path)) return false;
 	s->flashDirty = false;
 	return true;
 }

@@ -22,7 +22,7 @@
 #include "texrep.h"
 #include "archive.h"
 #include "arcade/sets.h"
-#include "arcade/sys573.h"
+#include "arcade/board.h"
 
 // psxrun bios frames [exe]: runs headless (bios "open" is the built-in one); PSXRUN_SHOTS=dir/prefix saves pictures at PSXRUN_AT=frame,frame...
 // PSXRUN_PRESS="from-to:buttons,..." holds pad 1 buttons (hex, pad order: 0x0008 Start, 0x4000 Cross,
@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
 		// arcade:set.zip: that set on its board (PSXRUN_PRESS then holds player 1's bits of sys573.h)
 		const struct ArcSet* set = NULL;
 		char problem[512] = "it isn't a set";
-		if (!arcSetsIn(argv[1] + 7, &set, 1) || !arcGameLoad(set, argv[1] + 7, NULL, problem, sizeof problem) || !sys573Start(p, problem, sizeof problem)) {
+		if (!arcSetsIn(argv[1] + 7, &set, 1) || !arcGameLoad(set, argv[1] + 7, NULL, problem, sizeof problem) || !boardStart(p, problem, sizeof problem)) {
 			fprintf(stderr, "%s: %s\n", argv[1] + 7, problem);
 			return 1;
 		}
@@ -369,9 +369,9 @@ int main(int argc, char** argv) {
 		if (getenv("PSXRUN_KEEP")) {
 			char kept[4096];
 			snprintf(kept, sizeof kept, "%s.nv", getenv("PSXRUN_KEEP"));
-			bool const settings = sys573LoadSettings(p, kept);
+			bool const settings = boardLoadSettings(p, kept);
 			snprintf(kept, sizeof kept, "%s.flash", getenv("PSXRUN_KEEP"));
-			bool const flash = sys573LoadFlash(p, kept);
+			bool const flash = boardLoadFlash(p, kept);
 			fprintf(stderr, "kept: settings %d flash %d\n", settings, flash);
 		}
 	} else if (!psxLoadBios(p, argv[1])) {
@@ -456,7 +456,7 @@ int main(int argc, char** argv) {
 	p->sio.pad[0].analogMode = getenv("PSXRUN_ANALOG") && strcmp(getenv("PSXRUN_ANALOG"), "0");
 	memset(p->sio.pad[0].axes, 128, sizeof p->sio.pad[0].axes);
 	// PSXRUN_RAM8=1: a development console's 8 MB of RAM
-	if (!p->sys573) psxRam8(p, getenv("PSXRUN_RAM8") && strcmp(getenv("PSXRUN_RAM8"), "0"));
+	if (!p->board) psxRam8(p, getenv("PSXRUN_RAM8") && strcmp(getenv("PSXRUN_RAM8"), "0"));
 	psxReset(p);
 	if (image) {
 		FILE* f = fopen(image, "rb");
@@ -623,7 +623,7 @@ int main(int argc, char** argv) {
 		// PSXRUN_RESET=frame,...: the reset button pressed on those
 		for (const char* at = getenv("PSXRUN_RESET"); at && *at; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) if (atoi(at) == i) psxReset(p);
 		p->sio.pad[0].buttons = pressed(getenv("PSXRUN_PRESS"), i);
-		if (p->sys573) sys573Input(p, 0, p->sio.pad[0].buttons);
+		if (p->board) boardInput(p, 0, p->sio.pad[0].buttons);
 		if (p->sio.pad[0].negcon) {
 			// (a NeGcon: Cross holds I down, Square II, the twist centred)
 			uint16_t b = p->sio.pad[0].buttons;
@@ -806,12 +806,12 @@ int main(int argc, char** argv) {
 		}
 		fprintf(stderr, "\n");
 	}
-	if (p->sys573 && getenv("PSXRUN_KEEP")) {
+	if (p->board && getenv("PSXRUN_KEEP")) {
 		char kept[4096];
 		snprintf(kept, sizeof kept, "%s.nv", getenv("PSXRUN_KEEP"));
-		if (sys573SettingsDirty(p) && !sys573SaveSettings(p, kept)) perror(kept);
+		if (boardSettingsDirty(p) && !boardSaveSettings(p, kept)) perror(kept);
 		snprintf(kept, sizeof kept, "%s.flash", getenv("PSXRUN_KEEP"));
-		if (sys573FlashDirty(p) && !sys573SaveFlash(p, kept)) perror(kept);
+		if (boardFlashDirty(p) && !boardSaveFlash(p, kept)) perror(kept);
 	}
 	if (getenv("PSXRUN_STATE")) {
 		fprintf(stderr, "sr %08x cause %08x epc %08x istat %03x imask %03x dicr %08x\n", p->cpu.sr, p->cpu.cause, p->cpu.epc, p->iStat, p->iMask, p->dma.dicr);

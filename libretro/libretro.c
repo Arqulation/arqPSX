@@ -10,7 +10,7 @@
 #include "options.h"
 #include "arcade.h"
 #include "arcade/sets.h"
-#include "arcade/sys573.h"
+#include "arcade/board.h"
 #include "psx.h"
 #include "stick.h"
 #include "disc.h"
@@ -173,8 +173,8 @@ static void preload(void) {
 
 // Disc control: the discs of an .m3u, swapped with the tray open.
 static bool setEject(bool eject) {
-	if (psx && psx->sys573) {
-		if (!sys573Disc(psx, eject ? -1 : (int) discIndex)) return false;
+	if (psx && psx->board) {
+		if (!boardDisc(psx, eject ? -1 : (int) discIndex)) return false;
 		trayOpen = eject;
 		return true;
 	}
@@ -196,7 +196,7 @@ static bool getEject(void) {
 }
 
 static unsigned getImageIndex(void) {
-	if (psx && psx->sys573 && !trayOpen && sys573DiscAt(psx) >= 0) return (unsigned) sys573DiscAt(psx);
+	if (psx && psx->board && !trayOpen && boardDiscAt(psx) >= 0) return (unsigned) boardDiscAt(psx);
 	return discIndex;
 }
 
@@ -541,7 +541,7 @@ static bool analogStart(void) {
 }
 
 static void padModeMessage(unsigned port, const struct Pad* d) {
-	if (psx && psx->sys573) return;
+	if (psx && psx->board) return;
 	char text[96];
 	const char* kind = d->dualShock ? "DualShock" : d->dualAnalog ? "Dual Analog" : "PlayStation Controller";
 	const char* mode = d->dualAnalog || (d->dualShock && d->analogMode) ? "Analog" : "Digital";
@@ -757,7 +757,7 @@ static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for th
 static void rotation(void) {
 	const char* value = optionValue(environ_cb, "arq_psx_rotation");
 	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
-	if (psx && psx->sys573) r = (r + arcadeRotation()) & 3;
+	if (psx && psx->board) r = (r + arcadeRotation()) & 3;
 	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
 }
 
@@ -1292,7 +1292,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		arcadeControls(environ_cb);
 		rotation();
 		discs = arcGame.discCount;
-		discIndex = discs ? (unsigned) sys573DiscAt(psx) : 0;
+		discIndex = discs ? (unsigned) boardDiscAt(psx) : 0;
 	} else if (hasExtension(game->path, ".exe")) {
 		FILE* f = arqFopen(game->path, "rb");
 		if (!f) return false;
@@ -1328,8 +1328,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (arcade) {
 		psx->pal = false;
 		cardPath[0][0] = cardPath[1][0] = 0;
-		psx->sio.card[0].present = psx->sio.card[1].present = sys573Cards(psx);
-		if (sys573Cards(psx)) {
+		psx->sio.card[0].present = psx->sio.card[1].present = boardCards(psx);
+		if (boardCards(psx)) {
 			sioFormatCard(&psx->sio.card[0]);
 			openCard(0, game->path);
 			openCard(1, game->path);
@@ -1398,7 +1398,7 @@ void retro_unload_game(void) {
 	// The frontend can destroy its hardware context after unloading the game, when
 	// psx is already NULL. Stop and join the renderer while its owner still exists.
 	gpuGlStop(psx);
-	if (psx->sys573) arcadeUnload(psx);
+	if (psx->board) arcadeUnload(psx);
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);
@@ -1710,8 +1710,8 @@ static void padRumble(void) {
 void retro_run(void) {
 	input_poll_cb();
 	controlHotkeys();
-	if (psx->sys573) arcadeInput(psx, input_state_cb);
-	for (unsigned port = 0; port < 8 && !psx->sys573; port++) {
+	if (psx->board) arcadeInput(psx, input_state_cb);
+	for (unsigned port = 0; port < 8 && !psx->board; port++) {
 		struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;
 		d->buttons = readPad(port);
@@ -1753,7 +1753,7 @@ void retro_run(void) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: %s\n", message.msg);
 		libcryptShown = true;
 	}
-	if (psx->sys573) arcadeFrame(psx, log_cb);
+	if (psx->board) arcadeFrame(psx, log_cb);
 	cardFrame();
 	padRumble();
 	if (psx->gpuGl) {
@@ -1824,7 +1824,7 @@ void retro_run(void) {
 	int scale = gpuPictureScale(psx);
 	const char* crop = optionValue(environ_cb, "arq_psx_crop");
 	// (an arcade monitor shows all of the picture: the default's 8 lines a side would be missed)
-	if (psx->sys573 && (!crop || strcmp(crop, "Off"))) crop = "Borders";
+	if (psx->board && (!crop || strcmp(crop, "Off"))) crop = "Borders";
 	if (crop && !strcmp(crop, "Borders")) {
 		int x, y;
 		gpuDisplayArea(psx, &x, &y, &w, &h);

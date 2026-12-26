@@ -30,13 +30,13 @@ static bool special(struct Psx* p, uint32_t pc) {
 	return (p->ttyOut && (phys == 0xA0 || phys == 0xB0)) || ((p->exe || p->fastBoot) && pc == 0x80030000);
 }
 
-static bool fetchable(uint32_t pc) {
+static bool fetchable(const struct Psx* p, uint32_t pc) {
 	uint32_t phys = pc & 0x1FFFFFFF;
-	return !(pc & 3) && pc < 0xA0000000 && (phys < 0x800000 || (phys >= 0x1FC00000 && phys < 0x1FC80000));
+	return !(pc & 3) && pc < 0xA0000000 && (phys < 0x800000 || phys - 0x1FC00000 < p->romSize);
 }
 
-static bool romUncached(uint32_t pc) {
-	return !(pc & 3) && pc >= 0xBFC00000 && pc < 0xBFC80000;
+static bool romUncached(const struct Psx* p, uint32_t pc) {
+	return !(pc & 3) && pc - 0xBFC00000 < p->romSize;
 }
 
 static bool cached(struct Cpu* c, uint32_t pc) {
@@ -129,10 +129,10 @@ static bool idleLoop(struct Block* b) {
 }
 
 // What an idle loop may read: memory and registers that change only when psxEvents runs.
-static bool idleAddress(uint32_t a) {
+static bool idleAddress(const struct Psx* p, uint32_t a) {
 	uint32_t phys = a & 0x1FFFFFFF;
 	if (a >= 0xC0000000) return false;
-	if (phys < 0x800000 || (phys >= 0x1FC00000 && phys < 0x1FC80000)) return true;
+	if (phys < 0x800000 || phys - 0x1FC00000 < p->romSize) return true;
 	if ((a & 0x7FFFFC00) == 0x1F800000 && a < 0xA0000000) return true;
 	return (phys >= 0x1F801044 && phys < 0x1F801050) ||  // the pads' status, mode, control, baud
 	       (phys >= 0x1F801070 && phys < 0x1F801078) ||  // the interrupt status and mask
@@ -212,7 +212,7 @@ void jitIdle(struct Psx* p, struct Block* b, int64_t limit) {
 	j->idleCycles = p->cycles;
 	if (round <= 0 || round > 4096) return;
 	for (int k = 0; k < b->idleLoads; k++) {
-		if (!idleAddress(p->cpu.r[b->idleBase[k]] + (uint32_t) (int32_t) b->idleImm[k])) {
+		if (!idleAddress(p, p->cpu.r[b->idleBase[k]] + (uint32_t) (int32_t) b->idleImm[k])) {
 			b->idle = false;
 			return;
 		}
@@ -237,9 +237,9 @@ static bool fastMode(struct Psx* p) {
 
 // What a fetch at a runs: the cache's word when it holds it, otherwise memory's, which a fill brings in.
 static uint32_t fetchWord(struct Psx* p, uint32_t a) {
-	if (!romUncached(a) && cached(&p->cpu, a) && !fastMode(p)) return cachedWord(&p->cpu, a);
+	if (!romUncached(p, a) && cached(&p->cpu, a) && !fastMode(p)) return cachedWord(&p->cpu, a);
 	uint32_t phys = a & 0x1FFFFFFF, w;
-	memcpy(&w, phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->bios + (phys & (BIOS_SIZE - 1)), 4);
+	memcpy(&w, phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->rom + (phys - 0x1FC00000), 4);
 	return w;
 }
 
@@ -311,7 +311,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->count = 0;
 	b->delay = false;
 	b->link[0] = b->link[1] = NULL;
-	b->uncached = romUncached(pc);
+	b->uncached = romUncached(p, pc);
 	// (the Fast mode runs the BIOS ROM's code on Exact's timing: its CD loader needs it)
 	b->fast = fastMode(p) && !(b->uncached && p->mode == MODE_FAST);
 	b->balanced = b->fast && p->mode == MODE_BALANCED;
@@ -322,13 +322,13 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->loopTicks = 0;
 	b->compiledAt = p->cycles;
 	for (uint32_t a = pc; b->count < BLOCK_MAX - 1; a += 4) {
-		if (!(b->uncached ? romUncached(a) : fetchable(a)) || (a != pc && special(p, a))) break;
+		if (!(b->uncached ? romUncached(p, a) : fetchable(p, a)) || (a != pc && special(p, a))) break;
 		uint32_t instr = fetchWord(p, a);
 		b->words[b->count++] = instr;
 		if (kind(instr) == 2) {
 			// The delay slot comes along unless it's a branch too.
 			uint32_t d = a + 4;
-			if ((b->uncached ? romUncached(d) : fetchable(d)) && !special(p, d) && kind(fetchWord(p, d)) != 2) {
+			if ((b->uncached ? romUncached(p, d) : fetchable(p, d)) && !special(p, d) && kind(fetchWord(p, d)) != 2) {
 				b->words[b->count++] = fetchWord(p, d);
 				b->delay = true;
 			}
@@ -451,7 +451,7 @@ static void linkDirect(struct Jit* j, struct Block** slot, struct Block* t) {
 uint8_t* jitLink(struct Psx* p, struct Block** slot, uint32_t pc) {
 	struct Jit* j = p->jit;
 	struct Block* t = j->table[(pc >> 2) & (TABLE_SIZE - 1)];
-	if ((!t || t->pc != pc) && (!(fetchable(pc) || romUncached(pc)) || special(p, pc))) return j->leave;
+	if ((!t || t->pc != pc) && (!(fetchable(p, pc) || romUncached(p, pc)) || special(p, pc))) return j->leave;
 	uint8_t* to = enterAt(p, j, pc);
 	t = j->table[(pc >> 2) & (TABLE_SIZE - 1)];
 	if (t && t->pc == pc) {
@@ -475,7 +475,7 @@ static bool cleanState(struct Cpu* c) {
 static uint8_t* enterAt(struct Psx* p, struct Jit* j, uint32_t pc) {
 	struct Cpu* c = &p->cpu;
 	if (!c->branched) {
-		if (!romUncached(pc) && !cached(c, pc) && !fastMode(p)) cpuFetch(p, pc);
+		if (!romUncached(p, pc) && !cached(c, pc) && !fastMode(p)) cpuFetch(p, pc);
 		struct Block** slot = &j->table[(pc >> 2) & (TABLE_SIZE - 1)];
 		struct Block* b = *slot;
 		if (!b || b->pc != pc || (b->checked != c->icacheChanges && !lineCurrent(c, b, 0))) {
@@ -616,7 +616,7 @@ static void fastCreate(struct Psx* p, struct Jit* j) {
 	bool ok = j->faultSite && j->faultStub && !mprotect(j->fastCode, FAST_CODE, PROT_READ | PROT_WRITE) && fastMapRam(p, j);
 	for (int s = 0; s < 3 && ok; s++) {
 		ok = (s == 2 || mmap(j->fast + fastSegments[s] + 0x1F800000, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, scratch)) != MAP_FAILED) &&
-		     mmap(j->fast + fastSegments[s] + 0x1FC00000, BIOS_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) offsetof(struct Psx, bios)) != MAP_FAILED;
+		     mmap(j->fast + fastSegments[s] + 0x1FC00000, p->romSize, PROT_READ, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) (p->rom - (uint8_t*) p)) != MAP_FAILED;
 	}
 	if (!ok) {
 		fastFree(j);
@@ -654,6 +654,17 @@ void jitRamSize(struct Psx* p) {
 	ramPages(p, j);
 #if FASTMEM
 	if (j->fast && !fastMapRam(p, j)) fastFree(j);
+#endif
+}
+
+void jitRom(struct Psx* p) {
+	struct Jit* j = p->jit;
+	if (!j) return;
+	jitFlush(p);
+#if FASTMEM
+	for (int s = 0; j->fast && s < 3; s++) {
+		if (mmap(j->fast + fastSegments[s] + 0x1FC00000, p->romSize, PROT_READ, MAP_SHARED | MAP_FIXED, p->memFd, (off_t) (p->rom - (uint8_t*) p)) == MAP_FAILED) fastFree(j);
+	}
 #endif
 }
 
@@ -766,7 +777,7 @@ bool jitRun(struct Psx* p, int64_t until) {
 	}
 	uint32_t pc = c->pc;
 	// (and while the caches are isolated, for which the blocks' stores don't look)
-	if (p->watch || p->pcRing || !(c->biu & 0x800) || (c->sr & 0x10000) || !(fetchable(pc) || romUncached(pc)) || special(p, pc)) {
+	if (p->watch || p->pcRing || !(c->biu & 0x800) || (c->sr & 0x10000) || !(fetchable(p, pc) || romUncached(p, pc)) || special(p, pc)) {
 		return false;
 	}
 	// While replaced code may still be cached, a block at a time (see touchStale)
@@ -907,7 +918,7 @@ static bool touchStale(struct Psx* p, struct Jit* j, uint32_t pc, uint32_t end) 
 		if (!stale) continue;
 		if (cached(c, stale)) {
 			uint32_t phys = line & 0x1FFFFFFF;
-			const uint8_t* memory = phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->bios + (phys & (BIOS_SIZE - 1));
+			const uint8_t* memory = phys < 0x800000 ? p->ram + (phys & p->ramMask) : p->rom + (phys - 0x1FC00000);
 			int first = line == (pc & ~15u) ? (int) ((pc >> 2) & 3) : 0;
 			if (stale == line) {
 				// The block's own line: it runs as compiled when the words it fetches are cached as they are in

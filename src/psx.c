@@ -13,7 +13,7 @@
 #include "psx.h"
 #include "disc.h"
 #include "pgxp/pgxp_main.h"
-#include "arcade/sys573.h"
+#include "arcade/board.h"
 
 static size_t psxBytes(void) {
 	return (sizeof(struct Psx) + 4095) & ~(size_t) 4095;
@@ -62,6 +62,8 @@ struct Psx* psxCreate(void) {
 	struct Psx* p = psxAlloc();
 	GTE_Init();
 	PGXP_Init();
+	p->rom = p->bios;
+	p->romSize = BIOS_SIZE;
 	p->logCd = getenv("PSX_CDLOG") != NULL;
 	p->logDma = getenv("PSX_DMALOG") != NULL;
 	p->logGpu = getenv("PSX_GPULOG") != NULL;
@@ -85,6 +87,13 @@ struct Psx* psxCreate(void) {
 
 void psxRam8(struct Psx* p, bool on) {
 	psxRamMegabytes(p, on ? 8 : 2);
+}
+
+void psxBoardRom(struct Psx* p, const uint8_t* data, size_t size) {
+	for (size_t i = 0; i < BOARD_ROM_SIZE; i += size) memcpy(p->boardRom + i, data, size < BOARD_ROM_SIZE - i ? size : BOARD_ROM_SIZE - i);
+	p->rom = p->boardRom;
+	p->romSize = BOARD_ROM_SIZE;
+	jitRom(p);
 }
 
 void psxRamMegabytes(struct Psx* p, int megabytes) {
@@ -144,7 +153,7 @@ void psxReset(struct Psx* p) {
 	spuReset(p);
 	cdromReset(p);
 	mdecReset(p);
-	if (p->sys573) sys573Reset(p);
+	if (p->board) boardReset(p);
 	p->sio.mode = p->sio.control = p->sio.baud = 0;
 	p->sio.txPending = p->sio.txBusy = p->sio.rxAvail = p->sio.irq = false;
 	p->sio.dsrAt = p->sio.dsrUntil = 0;
@@ -178,7 +187,7 @@ void psxEvents(struct Psx* p) {
 			psxSchedule(p, p->lightpenAt);
 		}
 	}
-	if (p->sys573) sys573Run(p);
+	if (p->board) boardRun(p);
 	gpuRun(p);
 	dmaRun(p);
 	// (the timers count the time between in one step, unless timer 1 follows the vblank, which
@@ -388,7 +397,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	cdromState(s);
 	mdecState(p, s);
 	cdromState2(s);
-	if (p->sys573) sys573State(p, s);
+	if (p->board) boardState(p, s);
 }
 
 static size_t stateSizeOf(struct Psx* p, uint32_t version) {

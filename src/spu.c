@@ -92,7 +92,7 @@
 #include <arm_neon.h>
 #endif
 #include "psx.h"
-#include "arcade/sys573.h"
+#include "arcade/board.h"
 
 #if defined(__ARM_NEON)
 // The four lanes added (ARMv7 has no across-lanes add).
@@ -2359,7 +2359,7 @@ void spuSetBoard(struct Psx* p) {
 int spuSamples(int16_t* out) {
  spuSync();
  int32_t const n = SPU_EndFrame(out);
- if(spuBoard) sys573Audio(spuBoard, out, n);  // (an arcade board's CD-ROM drive plays past the SPU)
+ if(spuBoard) boardAudio(spuBoard, out, n);  // (an arcade board's CD-ROM drive plays past the SPU)
  return n;
 }
 

@@ -137,12 +137,25 @@ static void recalcWindow(struct Gpu* g) {
 	g->window.yAdd = ((g->twy & g->twh) << 3) + g->texPageY;
 }
 
+// The earlier chip's textures of 4 or 8 bits can be kept in small blocks (its page's bit 13, kept in texDisable,
+// which boards with 2 MB don't have): where in VRAM one of their texels is, by MAME's notes
+ALWAYS bool inBlocks(const struct Gpu* g, int texMode) {
+	return __builtin_expect(g->isOld, 0) && g->texDisable && texMode < 2;
+}
+static __attribute__((noinline)) uint32_t blockTexel(const struct Gpu* g, int texMode, uint32_t u, uint32_t v) {
+	u = ((u & g->window.xAnd) + ((g->twx & g->tww) << 3)) & 255;
+	v = ((v & g->window.yAnd) + ((g->twy & g->twh) << 3)) & 255;
+	uint32_t const x = texMode ? (u >> 1 & 7) | (v & 7) << 3 | (u >> 4 & 1) << 6 : (u >> 2 & 3) | (v & 15) << 2;
+	uint32_t const y = texMode ? (v & 0xF8) | (u >> 5 & 7) : (v & 0xF0) | (u >> 4 & 15);
+	return (g->texPageY + y) * 1024 + ((g->texPageX + x) & 1023);
+}
+
 // (Without draw, only the cache's tags and the time.)
 ALWAYS uint16_t texel(struct Gpu* g, bool draw, int texMode, uint32_t u, uint32_t v) {
 	uint32_t uExt = (u & g->window.xAnd) + g->window.xAdd;
 	uint32_t fx = (uExt >> (2 - texMode)) & 1023;
 	uint32_t fy = (v & g->window.yAnd) + g->window.yAdd;
-	uint32_t gro = fy * 1024 + fx;
+	uint32_t gro = inBlocks(g, texMode) ? blockTexel(g, texMode, u, v) : fy * 1024 + fx;
 	if (draw && g->roughTime) {
 		// The Fast mode draws from VRAM itself, without the texture cache
 		uint16_t w = g->vram[gro & VRAM_MASK(g)];
@@ -376,7 +389,7 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 		// The Fast and Balanced modes' texels straight from VRAM (texel()), and the colours, worked out
 		// for 8 pixels at once; only the reads are one by one
 		const V32 steps = { 0, 1, 2, 3, 4, 5, 6, 7 };
-		bool wide = !hires && g->roughTime;
+		bool wide = !hires && g->roughTime && !(textured && inBlocks(g, texMode));
 #if defined(__aarch64__)
 		// (a 4-bit texture's 16 colours, for looking up 8 at once)
 		uint8x16x2_t clut16 = {};
@@ -759,6 +772,12 @@ static void triangleUntextured(struct Gpu* g, struct GpuVertex* v, bool gouraud,
 	untexturedTriangles[triangleKind(g, gouraud, blend) * 2 + maskEval](g, v);
 }
 
+// The earlier chip's texture page and drawing mode, as the later one has them: 2 bits for the page's row in
+// place of 1, so what follows is higher up, and whether textures are in blocks in bit 16 (by MAME's notes; its dithering and drawing to what's shown too, it's assumed)
+static uint32_t oldMode(uint32_t w) {
+	return (w & 0xF) | (w & 0x20) >> 1 | (w & 0x40) << 5 | (w & 0x1F80) >> 2 | (w & 0x2000) << 3;
+}
+
 static void setTpage(struct Gpu* g, uint32_t w) {
 	uint32_t x = (w & 0xF) * 64, y = (w & 0x10) * 16, mode = (w >> 7) & 3;
 	// (with 2 MB, bit 11 is the page's place in the second)
@@ -768,7 +787,7 @@ static void setTpage(struct Gpu* g, uint32_t w) {
 		invalidateTexCache(g);
 	}
 	// Without "allow texture disable" a write clears the bit (ps1-tests gp0-e1 on hardware).
-	bool disable = g->rowMask == 511 && g->texDisableAllowChange && ((w >> 11) & 1);
+	bool disable = g->isOld ? w >> 16 & 1 : g->rowMask == 511 && g->texDisableAllowChange && ((w >> 11) & 1);
 	if (disable != g->texDisable) invalidateTexCache(g);
 	g->texDisable = disable;
 	g->texPageX = x;
@@ -910,7 +929,7 @@ static void commandPolygon(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 // wrap and the texture window keeping them in order): read at once as texel() reads them one by one.
 ALWAYS bool spriteRow(struct Gpu* g, int texMode, uint8_t u, int uInc, uint8_t v, V16* out) {
 #if defined(__aarch64__)
-	if (!g->roughTime || uInc != 1 || u > 248 || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
+	if (!g->roughTime || uInc != 1 || u > 248 || inBlocks(g, texMode) || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
 	uint32_t uExt = (u & g->window.xAnd) + g->window.xAdd;
 	uint32_t fx = (uExt >> (2 - texMode)) & 1023, fy = ((v & g->window.yAnd) + g->window.yAdd) & g->rowMask;
 	if (fx > 1016) return false;
@@ -933,7 +952,7 @@ ALWAYS bool spriteRow(struct Gpu* g, int texMode, uint8_t u, int uInc, uint8_t v
 	return true;
 #else
 	// (elsewhere the same texels a lane at a time, from the row as read once)
-	if (!g->roughTime || uInc != 1 || u > 248 || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
+	if (!g->roughTime || uInc != 1 || u > 248 || inBlocks(g, texMode) || ((u & g->window.xAnd) + 7) != ((u + 7) & g->window.xAnd)) return false;
 	uint32_t uExt = (u & g->window.xAnd) + g->window.xAdd;
 	uint32_t fx = (uExt >> (2 - texMode)) & 1023, fy = ((v & g->window.yAnd) + g->window.yAdd) & g->rowMask;
 	if (fx > 1016) return false;
@@ -2372,7 +2391,10 @@ struct Glr* gpuGlFrame(struct Psx* p) {
 
 static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 	if (cc >= 0x20 && cc < 0x40) {
-		if (cc & 4) setTpage(g, cb[4 + ((cc >> 4) & 1)] >> 16);
+		if (cc & 4) {
+			uint32_t const page = cb[4 + ((cc >> 4) & 1)] >> 16;
+			setTpage(g, g->isOld ? oldMode(page) : page);
+		}
 		commandPolygon(g, cb, cc);
 	} else if (cc >= 0x40 && cc < 0x60) {
 		commandLine(g, cb, cc);
@@ -2389,11 +2411,14 @@ static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 		case 0x01: invalidateCache(g); break;
 		case 0x02: commandFill(g, cb); break;
 		case 0xE1:
-			setTpage(g, cb[0]);
-			g->spriteFlip = cb[0] & 0x3000;
-			g->dither = (cb[0] >> 9) & 1;
-			g->drawDisplayed = (cb[0] >> 10) & 1;
+		{
+			uint32_t const w = g->isOld ? oldMode(cb[0]) : cb[0];
+			setTpage(g, w);
+			g->spriteFlip = w & 0x3000;
+			g->dither = (w >> 9) & 1;
+			g->drawDisplayed = (w >> 10) & 1;
 			break;
+		}
 		case 0xE2:
 			g->tww = cb[0] & 0x1F;
 			g->twh = (cb[0] >> 5) & 0x1F;
@@ -2403,15 +2428,15 @@ static void executeDraw(struct Gpu* g, const uint32_t* cb, uint32_t cc) {
 			break;
 		case 0xE3:
 			g->clipX0 = cb[0] & 1023;
-			g->clipY0 = (cb[0] >> 10) & 1023;
+			g->clipY0 = (cb[0] >> (g->isOld ? 12 : 10)) & 1023;
 			break;
 		case 0xE4:
 			g->clipX1 = cb[0] & 1023;
-			g->clipY1 = (cb[0] >> 10) & 1023;
+			g->clipY1 = (cb[0] >> (g->isOld ? 12 : 10)) & 1023;
 			break;
 		case 0xE5:
 			g->offX = sx11(cb[0] & 2047);
-			g->offY = sx11((cb[0] >> 11) & 2047);
+			g->offY = sx11((cb[0] >> (g->isOld ? 12 : 11)) & 2047);
 			break;
 		case 0xE6:
 			g->maskSet = cb[0] & 1 ? 0x8000 : 0;
@@ -2998,6 +3023,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 	case 0x03: g->displayOff = v & 1; break;
 	case 0x04: g->dmaControl = v & 3; break;
 	case 0x05:
+		if (g->isOld) v = (v & 0x3FF) | (v >> 2 & 0xFFC00);
 		if (p->frameSkip && ((v & 0x3FE) != g->displayX || ((v >> 10) & g->rowMask) != g->displayY)) decideSkip(p);
 		g->displayX = v & 0x3FE;
 		g->displayY = (v >> 10) & g->rowMask;
@@ -3029,15 +3055,15 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 			g->readBuffer = g->readBufferEx;
 			break;
 		case 3:
-			g->readBufferEx = (g->readBufferEx & 0xFFF00000) | (uint32_t) g->clipY0 << 10 | (uint32_t) g->clipX0;
+			g->readBufferEx = (g->readBufferEx & (g->isOld ? 0xFFC00000 : 0xFFF00000)) | (uint32_t) g->clipY0 << (g->isOld ? 12 : 10) | (uint32_t) g->clipX0;
 			g->readBuffer = g->readBufferEx;
 			break;
 		case 4:
-			g->readBufferEx = (g->readBufferEx & 0xFFF00000) | (uint32_t) g->clipY1 << 10 | (uint32_t) g->clipX1;
+			g->readBufferEx = (g->readBufferEx & (g->isOld ? 0xFFC00000 : 0xFFF00000)) | (uint32_t) g->clipY1 << (g->isOld ? 12 : 10) | (uint32_t) g->clipX1;
 			g->readBuffer = g->readBufferEx;
 			break;
 		case 5:
-			g->readBufferEx = (g->readBufferEx & 0xFFC00000) | ((uint32_t) g->offX & 2047) | ((uint32_t) g->offY & 2047) << 11;
+			g->readBufferEx = (g->readBufferEx & (g->isOld ? 0xFF800000 : 0xFFC00000)) | ((uint32_t) g->offX & 2047) | ((uint32_t) g->offY & 2047) << (g->isOld ? 12 : 11);
 			g->readBuffer = g->readBufferEx;
 			break;
 		case 7: g->readBuffer = g->readBufferEx = 2; break;
@@ -3124,6 +3150,10 @@ uint32_t gpuRead(struct Psx* p, uint32_t address) {
 	case 1: v |= (uint32_t) (g->fifoCount < 16) << 25; break;
 	case 2: v |= (v >> 3) & (1 << 25); break;
 	case 3: v |= (v >> 2) & (1 << 25); break;
+	}
+	if (g->isOld) {
+		v |= g->texPageX >> 6 | (g->texPageY >> 8) << 5;
+		return v | g->abr << 7 | g->texMode << 9 | (uint32_t) g->dither << 11 | (uint32_t) g->drawDisplayed << 12;
 	}
 	v |= g->texPageX >> 6;
 	v |= g->texPageY >> 4;
@@ -3734,6 +3764,7 @@ static void glUploadAll(struct Glr* glr, void* arg) {
 // current state. gpuPartner copies the VRAM as well.
 static void gpuTakeState(struct Gpu* to, const struct Gpu* from) {
 	to->rowMask = from->rowMask;
+	to->isOld = from->isOld;
 	bool drawPixels = to->drawPixels;
 	int8_t drawParity = to->drawParity;
 	struct Glr* glr = to->glr;

@@ -16,6 +16,10 @@ void jitClaimFaults(struct Psx* p) {
 	(void) p;
 }
 
+void jitRom(struct Psx* p) {
+	(void) p;
+}
+
 void jitRamSize(struct Psx* p) {
 	(void) p;
 }

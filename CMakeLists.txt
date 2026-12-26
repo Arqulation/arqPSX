@@ -61,8 +61,11 @@ add_library(arq_psx STATIC
 	src/timers.c
 	src/arcade/archive.c
 	src/arcade/atapi.c
+	src/arcade/board.c
 	src/arcade/cartridge.c
+	src/arcade/chips11.c
 	src/arcade/digital.c
+	src/arcade/namcos11.c
 	src/arcade/reader.c
 	src/arcade/sets.c
 	src/arcade/sys573.c
@@ -75,7 +78,7 @@ target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulator
 # libchdr's miniz
 target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/libchdr/deps/miniz-3.1.1)
 find_package(Threads REQUIRED)
-target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro arqulators-archive arqulators-common miniz m Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro arqulators-archive arqulators-common arqulators-m37702 arqulators-c352 miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(arq_psx PRIVATE -O2)
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)

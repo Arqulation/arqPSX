@@ -55,7 +55,13 @@ Some games install from one disc and run from another. The next one goes in by i
 installing, and RetroArch's Disc Control menu changes discs too. On cabinets with a memory card reader, its two
 slots are the core's two memory cards.
 
-Not emulated: the unit that links drum and guitar cabinets (the games that insist on it stop at their
+Namco's System 11 runs too, from the set's zip (and its parent's, where the set needs it), with `namcoc76.zip`,
+the program inside its sound processor, beside it or in the system folder. That processor and the sound
+chip are Arqulators' shared ones, after MAME's; the rest is arqPSX's own, from MAME's descriptions. The operator's
+settings and scores are kept in `<set>.nv`. The wheel is the left stick and the pedal R2; a light gun aims,
+or the left stick in its place. The bowling game's lane isn't emulated, so it waits for its ball.
+
+Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and
 the gun game's aim.
 

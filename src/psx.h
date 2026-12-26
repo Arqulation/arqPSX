@@ -17,6 +17,7 @@
 #define RAM_MAX (8 * 1024 * 1024)  // the 8 MB of a development console's RAM
 #define CODE_SHIFT 8  // codePage's pieces of RAM are 256 bytes
 #define BIOS_SIZE (512 * 1024)
+#define BOARD_ROM_SIZE (4 * 1024 * 1024)
 
 enum {
 	IRQ_VBLANK, IRQ_GPU, IRQ_CDROM, IRQ_DMA, IRQ_TIMER0, IRQ_TIMER1, IRQ_TIMER2, IRQ_SIO0, IRQ_SIO1, IRQ_SPU, IRQ_LIGHTPEN
@@ -67,6 +68,7 @@ struct GpuVertex {
 struct Gpu {
 	uint16_t* vram;  // vramStore, or the drawing thread's VRAM it shares with its partner
 	uint32_t rowMask;  // VRAM's lines less one: 511, or 1023 with an arcade board's 2 MB (set before the GPU resets)
+	bool isOld;  // an arcade board's earlier chip (CXD8538Q), which packs some registers another way (set before the GPU resets)
 	uint16_t vramStore[1024 * 1024];
 	uint16_t clut[256];
 	uint32_t clutTag, clutCount;
@@ -279,7 +281,9 @@ struct Psx {
 	uint8_t codePage[RAM_MAX >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
 	struct Sio sio;
 	struct Disc* disc;
-	struct Sys573* sys573;  // the arcade board around it (arcade/sys573.h), when it isn't a console
+	bool board;  // it's an arcade board's (arcade/board.h), not a console: one of these is around it
+	struct Sys573* sys573;
+	struct Sys11* sys11;
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began
 	int traceIo;  // I/O accesses still to print
@@ -306,6 +310,10 @@ struct Psx {
 	int lightpenLine;
 	int32_t lightpenClocks;
 	int64_t lightpenAt;
+	// What's at 0x1FC00000: the BIOS, or the larger program ROM of a board that has one, here
+	uint8_t* rom;
+	uint32_t romSize;
+	uint8_t boardRom[BOARD_ROM_SIZE] __attribute__((aligned(4096)));
 };
 
 // A save state being written (load false) or read: the parts each copy their state through stateBytes,
@@ -401,9 +409,13 @@ void jitFlush(struct Psx* p);
 void jitForgetLoops(struct Psx* p);
 // The recompiler after the RAM's size changed
 void jitRamSize(struct Psx* p);
+// The program ROM is another one or another size
+void jitRom(struct Psx* p);
 // A development console's 8 MB of RAM, or the 2 MB (restart)
 void psxRam8(struct Psx* p, bool on);
 void psxRamMegabytes(struct Psx* p, int megabytes);  // 2, 4 (an arcade board's) or 8
+// A board's program ROM in the BIOS's place, repeated until it fills BOARD_ROM_SIZE
+void psxBoardRom(struct Psx* p, const uint8_t* data, size_t size);
 bool jitRun(struct Psx* p, int64_t until);
 void jitInvalidate(struct Psx* p, uint32_t offset);
 uint32_t jitDescribe(struct Psx* p, const void* address, uint32_t* instr, int* version);

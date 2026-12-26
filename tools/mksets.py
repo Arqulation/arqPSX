@@ -20,13 +20,14 @@ import zlib
 MAME = "0.289"
 
 # The boards: arqPSX's name for each (enum ArcBoardId) and the MAME files that list its sets.
-DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"])]
+DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
+           ("NAMCOS12", ["src/mame/namco/namcos12.cpp"])]
 
 # How each load macro spreads a file: bytes at a time, reversed or not, bytes passed over after each group.
 LOADS = {
 	"ROM_LOAD": (1, False, 0), "ROM_LOAD16_BYTE": (1, False, 1), "ROM_LOAD16_WORD": (2, False, 0),
 	"ROM_LOAD16_WORD_SWAP": (2, True, 0), "ROM_LOAD32_BYTE": (1, False, 3), "ROM_LOAD64_BYTE": (1, False, 7),
-	"ROM_LOAD64_WORD": (2, False, 6),
+	"ROM_LOAD64_WORD": (2, False, 6), "ROM_LOAD32_WORD": (2, False, 2),
 }
 
 # Memories that hold logic chips' equations or a protection chip's unread program: listed, not needed.
@@ -34,7 +35,7 @@ OPTIONAL = re.compile(r"plds?$|^pal$|^protection_pic$")
 
 KINDS = {
 	"JOYSTICK_UP": "UP", "JOYSTICK_DOWN": "DOWN", "JOYSTICK_LEFT": "LEFT", "JOYSTICK_RIGHT": "RIGHT",
-	"UNKNOWN": "FIXED", "UNUSED": "FIXED", "OUTPUT": "FIXED", "CUSTOM": "DEVICE", "DIAL": "DIAL",
+	"UNKNOWN": "FIXED", "UNUSED": "FIXED", "TILT": "FIXED", "PEDAL2": "PEDAL", "OUTPUT": "FIXED", "CUSTOM": "DEVICE", "DIAL": "DIAL",
 	"POSITIONAL": "POSITION", "SELECT": "SELECT", "VOLUME_DOWN": "FIXED", "VOLUME_UP": "FIXED",
 	"JOYSTICKLEFT_UP": "UP", "JOYSTICKLEFT_DOWN": "DOWN", "JOYSTICKLEFT_LEFT": "LEFT", "JOYSTICKLEFT_RIGHT": "RIGHT",
 	"JOYSTICKRIGHT_UP": "UP2", "JOYSTICKRIGHT_DOWN": "DOWN2", "JOYSTICKRIGHT_LEFT": "LEFT2", "JOYSTICKRIGHT_RIGHT": "RIGHT2",
@@ -162,7 +163,7 @@ def memories(body, macros, constants, bioses, default):
 		return number(text, constants)
 
 	for name, args in calls(body, macros):
-		if name in ("ROM_REGION", "ROM_REGION16_BE", "ROM_REGION32_BE", "ROM_REGION32_LE"):
+		if name in ("ROM_REGION", "ROM_REGION16_BE", "ROM_REGION16_LE", "ROM_REGION32_BE", "ROM_REGION32_LE"):
 			tag, rows = text_of(args[1]), []
 			out.append([tag, value(args[0]), 255 if "ERASEFF" in args[2] else 0, bool(OPTIONAL.search(tag)), rows])
 		elif name == "DISK_REGION":
