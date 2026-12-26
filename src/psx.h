@@ -287,6 +287,7 @@ struct Psx {
 	struct Sys11* sys11;
 	struct Sys12* sys12;
 	struct Zn* zn;
+	struct Twinkle* twinkle;
 	// A ROM of the board's besides, which its programs run from: its physical address, and its bytes (0: none)
 	const uint8_t* boardCode;
 	uint32_t boardCodeAt, boardCodeSize;
@@ -468,6 +469,7 @@ void busWrite8(struct Psx* p, uint32_t address, uint32_t value);
 
 // dma.c
 void dmaBoardWrite(struct Psx* p, uint32_t address, uint32_t v);  // a word an arcade board puts in RAM
+uint32_t dmaBoardRead(struct Psx* p, uint32_t address);
 uint32_t dmaRead(struct Psx* p, uint32_t address);
 void dmaWrite(struct Psx* p, uint32_t address, uint32_t value);
 void dmaRun(struct Psx* p);

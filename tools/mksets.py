@@ -21,7 +21,8 @@ MAME = "0.289"
 
 # The boards: arqPSX's name for each (enum ArcBoardId) and the MAME files that list its sets.
 DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
-           ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"])]
+           ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"]),
+           ("TWINKLE", ["src/mame/konami/twinkle.cpp"])]
 
 # How each load macro spreads a file: bytes at a time, reversed or not, bytes passed over after each group.
 LOADS = {
@@ -34,7 +35,7 @@ LOADS = {
 OPTIONAL = re.compile(r"plds?$|^pal$|^protection_pic$")
 
 KINDS = {
-	"JOYSTICK_UP": "UP", "JOYSTICK_DOWN": "DOWN", "JOYSTICK_LEFT": "LEFT", "JOYSTICK_RIGHT": "RIGHT",
+	"SERVICE": "TEST", "JOYSTICK_UP": "UP", "JOYSTICK_DOWN": "DOWN", "JOYSTICK_LEFT": "LEFT", "JOYSTICK_RIGHT": "RIGHT",
 	"UNKNOWN": "FIXED", "UNUSED": "FIXED", "TILT": "FIXED", "PEDAL2": "BRAKE", "OUTPUT": "FIXED", "CUSTOM": "DEVICE", "DIAL": "DIAL",
 	"POSITIONAL": "POSITION", "SELECT": "SELECT", "VOLUME_DOWN": "FIXED", "VOLUME_UP": "FIXED",
 	"JOYSTICKLEFT_UP": "UP", "JOYSTICKLEFT_DOWN": "DOWN", "JOYSTICKLEFT_LEFT": "LEFT", "JOYSTICKLEFT_RIGHT": "RIGHT",
@@ -251,7 +252,8 @@ def ports_of(name, blocks, macros, constants):
 			target = dict(value=number(args[0], constants), name=text_of(args[1]))
 			dip["settings"].append(target)
 		elif macro in ("PORT_DIPUNUSED", "PORT_DIPUNKNOWN", "PORT_DIPUNUSED_DIPLOC", "PORT_DIPUNKNOWN_DIPLOC"):
-			put(number(args[0], constants), number(args[1], constants), "FIXED")
+			mask = number(args[0], constants)
+			put(mask, rest_of(mask, args[1]) if args[1] in level else number(args[1], constants), "FIXED")
 			target = dip
 		elif macro in ("PORT_SERVICE", "PORT_SERVICE_NO_TOGGLE", "PORT_SERVICE_DIPLOC"):
 			mask = number(args[0], constants)

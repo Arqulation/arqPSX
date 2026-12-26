@@ -219,6 +219,17 @@ static uint32_t modeSense(struct Atapi* d, uint32_t header) {
 	return n;
 }
 
+// A SCSI drive's has a description of its sectors after the header, unless it's asked to leave that out
+static uint32_t describe(struct Atapi* d, uint32_t header, uint32_t n) {
+	if (!d->scsi || !n || d->packet[1] & 8) return n;
+	memmove(d->reply + header + 8, d->reply + header, n - header);
+	memset(d->reply + header, 0, 8);
+	d->reply[header + 6] = 8;  // (of 2048 bytes)
+	d->reply[header == 4 ? 0 : 1] = (uint8_t) (d->reply[header == 4 ? 0 : 1] + 8);
+	d->reply[header == 4 ? 3 : 7] = 8;
+	return n + 8;
+}
+
 // Runs the packet: false when it fails, with the sense set. Its reply's size goes in d->left.
 static bool execute(struct Atapi* d, int64_t* time) {
 	const uint8_t* c = d->packet;
@@ -271,8 +282,8 @@ static bool execute(struct Atapi* d, int64_t* time) {
 		d->left = get24(c + 6);
 		d->in = true;
 		return true;
-	case 0x1A: n = modeSense(d, 4); most = c[4]; break;
-	case 0x5A: n = modeSense(d, 8); most = get16(c + 7); break;
+	case 0x1A: n = describe(d, 4, modeSense(d, 4)); most = c[4]; break;
+	case 0x5A: n = describe(d, 8, modeSense(d, 8)); most = get16(c + 7); break;
 	case 0x1B: d->playing = false; d->audioStatus = AUDIO_NONE; break;  // START STOP UNIT
 	case 0x1E: break;  // PREVENT ALLOW MEDIUM REMOVAL
 	case 0x25:  // READ CAPACITY
@@ -363,33 +374,70 @@ static uint32_t burst(const struct Atapi* d) {
 	return limit & ~1u;
 }
 
+// The next n bytes of what's left of a command's reply, into the buffer
+static void deliver(struct Atapi* d, uint32_t n) {
+	if (isRead(d)) {
+		// (a burst smaller than a sector goes on where the last left it)
+		for (uint32_t i = 0; i < n;) {
+			uint8_t raw[2352 + 96];
+			uint32_t const from = d->replyAt & 2047, part = n - i < 2048 - from ? n - i : 2048 - from;
+			if (d->disc) discReadRaw(d->disc, d->lba, raw);
+			else memset(raw, 0, sizeof raw);
+			memcpy(d->buffer + i, raw + (raw[15] == 2 ? 24 : 16) + from, part);
+			i += part;
+			d->replyAt += part;
+			if (!(d->replyAt & 2047)) d->lba++;
+		}
+	} else {
+		memcpy(d->buffer, (d->packet[0] == 0x3C ? d->firmware : d->reply) + d->replyAt, n);
+		d->replyAt += n;
+	}
+	d->left -= n;
+}
+
 static void data(struct Atapi* d) {
 	uint32_t const n = burst(d);
 	d->at = 0;
 	d->size = n;
-	if (d->in) {
-		if (isRead(d)) {
-			// (a burst smaller than a sector goes on where the last left it)
-			for (uint32_t i = 0; i < n;) {
-				uint8_t raw[2352 + 96];
-				uint32_t const from = d->replyAt & 2047, part = n - i < 2048 - from ? n - i : 2048 - from;
-				if (d->disc) discReadRaw(d->disc, d->lba, raw);
-				else memset(raw, 0, sizeof raw);
-				memcpy(d->buffer + i, raw + (raw[15] == 2 ? 24 : 16) + from, part);
-				i += part;
-				d->replyAt += part;
-				if (!(d->replyAt & 2047)) d->lba++;
-			}
-		} else {
-			memcpy(d->buffer, (d->packet[0] == 0x3C ? d->firmware : d->reply) + d->replyAt, n);
-			d->replyAt += n;
-		}
-		d->left -= n;
-	}
+	if (d->in) deliver(d, n);
 	d->bytes = (uint16_t) n;
 	d->status = READY | SEEK_DONE | DRQ;
 	d->reason = d->in ? REASON_IN : 0;
 	d->irq = true;
+}
+
+static void modeSelected(struct Atapi* d) {  // (its page follows a header of 4 or 8 bytes, and a SCSI drive's description)
+	bool const small = d->packet[0] == 0x15;
+	uint32_t const header = small ? 4u + (d->scsi ? d->buffer[3] : 0) : 8u + (d->scsi ? d->buffer[7] : 0);
+	if (d->left > header) memmove(d->modeSelect, d->buffer + header, d->left - header);
+}
+
+void atapiName(struct Atapi* d, const char* name) {
+	memcpy(d->firmware + NAME_AT, name, NAME_SIZE);
+	d->scsi = true;
+}
+bool atapiExecute(struct Atapi* d, const uint8_t* packet, int size, int64_t* seek) {
+	memset(d->packet, 0, sizeof d->packet);
+	memcpy(d->packet, packet, (size_t) (size < 12 ? size : 12));
+	if (packet[0] == 0x08) {  // READ of 6 bytes, as one of 10
+		memset(d->packet, 0, sizeof d->packet);
+		d->packet[0] = 0x28;
+		be32(d->packet + 2, get24(packet + 1) & 0x1FFFFF);
+		be16(d->packet + 7, packet[4] ? packet[4] : 256);
+	}
+	*seek = 0;
+	d->left = d->replyAt = d->at = d->size = 0;
+	d->in = true;
+	return execute(d, seek);
+}
+uint32_t atapiPart(struct Atapi* d) {
+	uint32_t const most = isRead(d) ? 2048 : sizeof d->buffer, n = d->left < most ? d->left : most;
+	if (d->in) deliver(d, n);
+	return n;
+}
+void atapiGiven(struct Atapi* d) {
+	if (d->packet[0] == 0x15 || d->packet[0] == 0x55) modeSelected(d);
+	d->left = 0;
 }
 
 void atapiRun(struct Atapi* d, int64_t now) {
@@ -444,9 +492,8 @@ static void emptied(struct Atapi* d, int64_t now) {
 		if (!memcmp(d->buffer, downloadName, NAME_SIZE)) d->download = false;
 		else if (!memcmp(d->buffer, d->firmware + NAME_AT, NAME_SIZE)) d->download = true;
 		later(d, now, NEXT_DONE, TIME_COMMAND);
-	} else if (!d->in) {  // (MODE SELECT's: its page follows a header of 4 or 8 bytes)
-		uint32_t const header = d->packet[0] == 0x15 ? 4 : 8;
-		if (d->left > header) memmove(d->modeSelect, d->buffer + header, d->left - header);
+	} else if (!d->in) {  // (MODE SELECT's)
+		modeSelected(d);
 		later(d, now, NEXT_DONE, TIME_COMMAND);
 	} else if (d->left) {
 		later(d, now, NEXT_DATA, isRead(d) ? (int64_t) (burst(d) + 2047) / 2048 * TIME_SECTOR : TIME_COMMAND);

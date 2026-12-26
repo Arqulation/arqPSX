@@ -11,6 +11,7 @@
 struct Atapi {
 	struct Disc* disc;
 	struct Toc toc;
+	bool scsi;          // it's on a SCSI bus
 	bool log;           // its commands, to stderr
 	bool changed;       // its firmware has been written
 	uint8_t firmware[65536];  // as READ and WRITE BUFFER see it: only the drive's name in it is known, until a game updates it
@@ -50,6 +51,13 @@ void atapiState(struct Atapi* d, struct SaveState* s, int64_t now);
 // Whether it has data to give, and its next 16 bits
 bool atapiHasData(const struct Atapi* d);
 void atapiRun(struct Atapi* d, int64_t now);
+// The same drive without its ATA side, for one on a SCSI bus: what it's called (28 characters), a command (false when
+// it fails: its sense tells why) with the time its seek takes, and the next part of its reply, a sector or all of it, into the
+// buffer (or how much it wants there, when `in` isn't set; atapiGiven says that it's in)
+void atapiName(struct Atapi* d, const char* name);
+bool atapiExecute(struct Atapi* d, const uint8_t* packet, int size, int64_t* seek);
+uint32_t atapiPart(struct Atapi* d);
+void atapiGiven(struct Atapi* d);
 // Adds n samples of the sound it's playing, left and right
 void atapiAudio(struct Atapi* d, int16_t* samples, int n);
 
