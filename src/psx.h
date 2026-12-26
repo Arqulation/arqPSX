@@ -291,6 +291,7 @@ struct Psx {
 	const uint8_t* boardCode;
 	uint32_t boardCodeAt, boardCodeSize;
 	bool boardHigh;  // the arcade board has 1FA00000 to 1FBFFFFF too
+	uint8_t boardLanes;  // which bytes of its 16 bits an arcade board's read is for
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began
 	int traceIo;  // I/O accesses still to print

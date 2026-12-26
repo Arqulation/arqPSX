@@ -22,6 +22,7 @@ static __attribute__((noinline, cold)) uint32_t boardRead(struct Psx* p, uint32_
 	if (p->cycles >= p->nextEvent) psxEvents(p);
 	p->ioReads++;
 	p->cycles += size == 4 ? 14 : 7;
+	p->boardLanes = size == 1 ? (uint8_t) (1 << (a & 1)) : 3;
 	if (size == 4) return boardIn(p, a) | (uint32_t) boardIn(p, a + 2) << 16;
 	uint32_t const v = boardIn(p, a & ~1u);
 	return a & 1 ? v >> 8 : v;

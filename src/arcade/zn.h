@@ -25,6 +25,13 @@ int znSerial(struct Psx* p, uint8_t in, uint8_t* out);
 void znRun(struct Psx* p);
 bool znExpired(const struct Psx* p);
 void znAudio(struct Psx* p, int16_t* samples, int n);
+// A DMA from its disk, if it has one; its light guns, whose turn it is changing with each frame, and what the GPU says one saw
+bool znDmaRead(struct Psx* p, uint32_t address, uint32_t words);
+bool znHasGuns(const struct Psx* p);
+void znGun(struct Psx* p, int player, float x, float y);
+void znVblank(struct Psx* p, bool in);
+uint32_t znSeen(const struct Psx* p);
+void znUnseen(struct Psx* p);
 void znInput(struct Psx* p, int player, uint32_t held);
 int64_t znSettingsDirty(const struct Psx* p);
 bool znSaveSettings(struct Psx* p, const char* path);

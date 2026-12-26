@@ -811,7 +811,7 @@ void cpuStep(struct Psx* p) {
 		if (pc == p->pcStop) {
 			for (int i = 0; i < 256; i++) fprintf(stderr, "%08x%c", p->pcRing[(p->pcRingAt + i) & 255], i % 16 == 15 ? '\n' : ' ');
 			for (int i = 0x80 >> 2; i < 0x90 >> 2; i++) fprintf(stderr, "icache %03x tag %08x data %08x\n", i * 4, c->icache[i].tag, c->icache[i].data);
-			fprintf(stderr, "biu %08x sr %08x\n", c->biu, c->sr);
+			fprintf(stderr, "biu %08x sr %08x cause %08x epc %08x bad %08x\n", c->biu, c->sr, c->cause, c->epc, c->badVaddr);
 			for (int i = 0; i < 32; i++) fprintf(stderr, "r%d=%08x%c", i, c->r[i], i % 8 == 7 ? '\n' : ' ');
 			p->pcRing = NULL;
 		}

@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "arcade/zn.h"
 #include "psx.h"
 #include "pgxp/pgxp_main.h"
 #include "pgxp/pgxp_gpu.h"
@@ -3048,6 +3049,9 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 		g->texDisableAllowChange = v & 1;
 		queueJob(p, JOB_GP1, &v, 1, command);
 		break;
+	case 0x0D:
+		if (p->zn) znUnseen(p);
+		break;
 	case 0x10:
 		switch (v & 0xF) {
 		case 2:
@@ -3067,7 +3071,7 @@ void gpuWrite(struct Psx* p, uint32_t address, uint32_t v) {
 			g->readBuffer = g->readBufferEx;
 			break;
 		case 7: g->readBuffer = g->readBufferEx = 2; break;
-		case 8: g->readBuffer = g->readBufferEx = 0; break;
+		case 8: g->readBuffer = g->readBufferEx = p->zn ? znSeen(p) : 0; break;
 		}
 		break;
 	}

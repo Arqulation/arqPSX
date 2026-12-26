@@ -42,7 +42,7 @@ void boardRun(struct Psx* p) {
 	if (p->zn) znRun(p); else if (p->sys12) sys12Run(p); else if (p->sys11) sys11Run(p); else sys573Run(p);
 }
 void boardVblank(struct Psx* p, bool in) {
-	if (p->sys12) sys12Vblank(p, in);
+	if (p->sys12) sys12Vblank(p, in); else if (p->zn) znVblank(p, in);
 }
 void boardClock(struct Psx* p, int64_t now) {
 	if (p->sys12) sys12Clock(p, now); else if (p->sys573) sys573Clock(p, now);
@@ -65,10 +65,10 @@ void boardAnalog(struct Psx* p, int channel, uint16_t value) {
 	else if (p->sys573) sys573Analog(p, channel, (uint8_t) value);
 }
 bool boardHasGuns(const struct Psx* p) {
-	return p->sys12 ? sys12HasGuns(p) : p->sys11 && sys11HasGuns(p);
+	return p->zn ? znHasGuns(p) : p->sys12 ? sys12HasGuns(p) : p->sys11 && sys11HasGuns(p);
 }
 void boardGun(struct Psx* p, int player, float x, float y) {
-	if (p->sys12) sys12Gun(p, player, x, y); else if (p->sys11) sys11Gun(p, player, x, y);
+	if (p->zn) znGun(p, player, x, y); else if (p->sys12) sys12Gun(p, player, x, y); else if (p->sys11) sys11Gun(p, player, x, y);
 }
 bool boardDisc(struct Psx* p, int n) {
 	return p->sys573 && sys573Disc(p, n);

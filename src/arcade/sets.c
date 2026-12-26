@@ -99,7 +99,7 @@ static int discPlace(const struct ArcRegion* region) {
 			return i;
 		}
 	}
-	return -1;
+	return !strcmp(arcTags[region->tag], "ata:0:hdd") ? ARC_DISCS - 1 : -1;  // (a hard disk is all its board has)
 }
 
 static bool isDisc(const char* path) {

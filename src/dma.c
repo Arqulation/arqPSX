@@ -7,6 +7,7 @@
 #include "psx.h"
 #include "arcade/namcos12.h"
 #include "arcade/sys573.h"
+#include "arcade/zn.h"
 
 // The seven DMA channels: 0 MDEC in, 1 MDEC out, 2 GPU, 3 CD-ROM, 4 SPU, 5 expansion, 6 ordering
 // table clear. A transfer runs whole when it starts and holds the CPU for its words.
@@ -185,6 +186,7 @@ static void run(struct Psx* p, int channel) {
 			if (count > has) count = has;
 		}
 		uint32_t i = 0;
+		if (channel == PIO && p->zn && !toDevice && znDmaRead(p, address, count)) i = count, address += count * 4;
 		// (to the GPU, runs of RAM at once, as a list's nodes go)
 		while (toDevice && channel == GPU && step == 4 && i < count) {
 			uint32_t at = address & p->ramMask & ~3u, n = (p->ramMask + 1 - at) / 4;
@@ -225,8 +227,9 @@ static void run(struct Psx* p, int channel) {
 		// for its end on once it runs. (Eight cycles a word, over a bus of 16 bits; it hasn't been measured.)
 		d->doneAt[channel] = p->cycles + (int64_t) words * 8;
 		psxSchedule(p, d->doneAt[channel]);
-	} else if (sync == 0) {
-		// Immediate transfers hold the CPU.
+	} else if (sync == 0 || (channel == PIO && p->zn && words == (d->bcr[PIO] & 0xFFFF))) {
+		// Immediate transfers hold the CPU. So does a single block, which has the bus until it's done: ZN's disks give a
+		// sector as one, and Atari's game loses an end that comes in the middle of another interrupt's handler.
 		p->cycles += clocks;
 		finish(p, channel);
 	} else {
@@ -356,16 +359,38 @@ static void maybeStart(struct Psx* p, int channel) {
 	run(p, channel);
 }
 
+// Two things an arcade game would see in the faster modes only, and hangs by:
+// - An end that this very read finds, before the interrupt it raised, which the hardware's CPU would have taken first. The
+//   game then goes on as if it had been (Acclaim's board: its library overwrites a register of its caller's), or clears
+//   the flag with what it read (Atari's: the disk's transfer never ends for it). So it's still to come until it is taken.
+static bool endHidden(const struct Psx* p) {
+	return p->board && p->mode != MODE_EXACT && p->dma.dicr >> 31 && p->iStat & p->iMask & 1 << IRQ_DMA && (p->cpu.sr & 0x401) == 0x401;
+}
+
+// - A short list just before its end, where the hardware's CPU looks after it, for the time its cache misses take, which
+//   these modes leave out: Acclaim's then turns the end's interrupt on too late. The end is waited for.
+static void endWait(struct Psx* p) {
+	struct Dma* d = &p->dma;
+	if (p->board && p->mode != MODE_EXACT && !d->listActive && d->doneAt[GPU] > p->cycles && d->doneAt[GPU] - p->cycles <= 192 && !(d->dicr & 1u << (16 + GPU))) {
+		p->cycles = d->doneAt[GPU];
+		d->doneAt[GPU] = 0;
+		finish(p, GPU);
+	}
+}
+
 uint32_t dmaRead(struct Psx* p, uint32_t address) {
 	struct Dma* d = &p->dma;
 	int channel = address >> 4 & 7;
 	if (channel == 7) {
-		return address & 4 ? d->dicr : d->dpcr;
+		if (!(address & 4)) return d->dpcr;
+		return endHidden(p) ? d->dicr & 0xFFFFFF : d->dicr;
 	}
 	switch (address & 0xC) {
 	case 0: return d->madr[channel];
 	case 4: return d->bcr[channel];
-	case 8: return d->chcr[channel];
+	case 8:
+		if (channel == GPU) endWait(p);
+		return d->dicr & 1u << (24 + channel) && endHidden(p) ? d->chcr[channel] | 0x01000000 : d->chcr[channel];
 	}
 	return 0;
 }

@@ -185,8 +185,11 @@ static bool gun(struct Psx* p, retro_input_state_t state, unsigned port) {
 		aim[port][0] = ((float) atX + 32768) / 65535, aim[port][1] = ((float) atY + 32768) / 65535;
 	}
 	for (int k = 0; k < 2; k++) aim[port][k] = aim[port][k] < 0 ? 0 : aim[port][k] > 1 ? 1 : aim[port][k];
-	boardGun(p, (int) port, aim[port][0], aim[port][1]);
-	return state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
+	// (a ZN board's games are reloaded by a shot beside the screen)
+	bool const reloads = state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) != 0;
+	if (p->zn && (reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN)) && x == 0 && y == 0) boardGun(p, (int) port, -1, -1);
+	else boardGun(p, (int) port, aim[port][0], aim[port][1]);
+	return reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
 }
 
 void arcadeInput(struct Psx* p, retro_input_state_t state) {
@@ -201,6 +204,7 @@ void arcadeInput(struct Psx* p, retro_input_state_t state) {
 		}
 		if (guns && port < 2) {
 			if (gun(p, state, port)) held |= SYS573_BUTTON1;
+			if (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A)) held |= SYS573_BUTTON2;
 			if (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_START)) held |= SYS573_START;
 			if (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SELECT)) held |= SYS573_COIN;
 		}

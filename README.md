@@ -68,12 +68,14 @@ as a cabinet by itself. Not emulated: the boards with a CD-ROM drive (`truckk`, 
 controls board (`technodr`, `aplarail`), and the one with 16 MB of RAM (`sws2001`). Two early versions,
 `tektagtja3` and `tektagtjb`, stop as they start.
 
-Sony's ZN-1 and ZN-2 boards run with Tecmo's, Capcom's, Taito's, Raizing's, Atlus's and Video System's ROM boards, from the set's zip with its parent's
-and its board's BIOS set (`coh1002m`, `coh1000c`, `coh3002c`, `coh1000t`, `coh1002e`, `coh1001l` or `coh1002v`), where the security chips' keys are. Capcom's have
+Sony's ZN-1 and ZN-2 boards run with Tecmo's, Capcom's, Taito's, Raizing's, Atlus's, Video System's, Acclaim's and Atari's ROM boards, from the set's zip with its parent's
+and its board's BIOS set (`coh1002m`, `coh1000c`, `coh3002c`, `coh1000t`, `coh1002e`, `coh1001l`, `coh1002v`, `coh1000a` or `coh1000w`), where the security chips' keys are. Capcom's have
 their own sound (Arqulators' shared Z80 and QSound, after ares's and MAME's): put `qsound.zip` beside them or in the system folder for its wide sound; without it a plainer
 stand-in is used. Some of Taito's start in their test menu the first
-time, as their settings are empty: choose EXIT there, and wait for the board to restart. Acclaim's and Atari's
-ZN boards aren't there yet.
+time, as their settings are empty: choose EXIT there, and wait for the board to restart. Acclaim's `jdredd` and Atari's
+`primrag2` run from a hard disk: put its `.chd` in a folder with the set's name beside the zip. What they write to it goes to the settings' file, not
+to the disk's. The first time, `jdredd` says its settings can't be read: press START.
+It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex`, `bam2` and `beastrzrb` aren't there yet.
 
 Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and
