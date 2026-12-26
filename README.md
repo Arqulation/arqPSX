@@ -77,6 +77,14 @@ time, as their settings are empty: choose EXIT there, and wait for the board to 
 to the disk's. The first time, `jdredd` says its settings can't be read: press START.
 It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex` runs from its ROMs, with its own sound board. `bam2` and `beastrzrb` aren't there yet.
 
+Konami's Twinkle runs from the set's zip with, in a folder of the set's name beside it, the CHDs of its program's CD-ROM
+and of its sound board's hard disk (a clone takes its parent's disk from the parent's folder); a set with no zip of its own is opened
+by its CHD. `gq863.zip`, the board's BIOS, goes beside them or in the system folder. The keys are the buttons, and the turntable is
+the D-pad's left and right or the left stick; VEFX is R2 and Effect L3. The first time, press Start when it offers
+BACKUP CLEAR; the oldest sets have that in their test menu (R3), where key 6 chooses and key 7 leaves.
+The 68000 is Arqulators' shared one, after ares's; the rest is arqPSX's own, from MAME's descriptions. The film that an
+external DVD player showed behind the picture isn't there.
+
 Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
 start-up check), the martial arts game's sensors, and
 the gun game's aim.
