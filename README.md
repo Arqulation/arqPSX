@@ -82,7 +82,8 @@ start-up check), the martial arts game's sensors, and
 the gun game's aim.
 
 Coin is Select, the test switch is R3 and Service is L3; the cabinet's own controls are on the
-D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The picture is always the
+D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The left stick works as the D-pad too
+(Left Stick as D-Pad), unless it's a wheel, a rod or a gun there. The picture is always the
 software renderer's, at the board's own resolution.
 
 ## Building

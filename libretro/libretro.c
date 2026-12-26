@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "libretro.h"
+#include "stickdpad.h"
 #include "options.h"
 #include "arcade.h"
 #include "arcade/sets.h"
@@ -370,7 +371,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_psx_negcon_response", "NeGcon Twist Response", NULL,
 		"How the left stick's travel becomes the NeGcon's twist. Quadratic and Cubic make small movements finer, for games that feel twitchy on a stick.",
 		NULL, "input", { { "Linear", NULL }, { "Quadratic", NULL }, { "Cubic", NULL }, { NULL, NULL } }, "Linear" },
-	{ "arq_psx_analog_dpad", "Left Stick as D-Pad", NULL, "On the digital pad, or a DualShock in digital mode.", NULL, "input", OFF_ON, "Off" },
+	{ "arq_psx_analog_dpad", "Left Stick as D-Pad", NULL, "The left stick presses the D-pad too, on a digital pad, a DualShock in digital mode and an arcade joystick. Off: the game ignores the left stick there.", NULL, "input", OFF_ON, "On" },
 	{ "arq_psx_control_swap", "Control Swap", NULL, "D-Pad / Left Stick: the D-pad moves the left stick all the way, and the left stick presses the D-pad.",
 		NULL, "input", { { "Off", NULL }, { "D-Pad / Left Stick", NULL }, { NULL, NULL } }, "Off" },
 	{ "arq_psx_swap_hotkeys", "Control Swap Hotkey", NULL,
@@ -552,6 +553,8 @@ static void padModeMessage(unsigned port, const struct Pad* d) {
 }
 
 // Each player's controller: a DualShock unless another is chosen.
+static void describeControls(void);
+
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	if (port >= 8) return;
 	bool changed = padKind[port] != device;
@@ -576,6 +579,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 		setKind(d, device);
 		if (changed && (d->dualShock || d->dualAnalog || device == PAD_DIGITAL)) padModeMessage(port, d);
 	}
+	if (changed) describeControls();
 	showOptions();
 }
 
@@ -786,6 +790,9 @@ static void frameSkip(void) {
 }
 
 // The options that take effect at once.
+static bool stickDpadOn(void);
+static void describeControls(void);
+
 static void liveOptions(void) {
 	// Reset Stick Calibration acts as it's set, then goes back to Off (or, where the frontend can't do
 	// that, acts again only after being set to Off).
@@ -799,6 +806,8 @@ static void liveOptions(void) {
 		showMessage("Stick calibration reset: roll each stick slowly around its edge once", 300);
 	}
 	resetSet = reset;
+	static bool stickWas = true;
+	if (stickWas != stickDpadOn()) stickWas = !stickWas, describeControls();
 	rotation();
 	frameSkip();
 	const char* late = optionValue(environ_cb, "arq_psx_late_picture");
@@ -1214,8 +1223,17 @@ static void shaderCache(void) {
 
 // The pad's buttons and sticks by their PlayStation names, as readPad and readSticks take them, for every
 // port. RetroArch's Controls menu offers only what a core names here, so without them nothing remaps.
+static bool stickDpadOn(void) {
+	const char* v = optionValue(environ_cb, "arq_psx_analog_dpad");
+	return !v || strcmp(v, "Off");
+}
+
 static void describeControls(void) {
-	static const struct retro_input_descriptor desc[] = {
+	if (psx && psx->board) {
+		arcadeControls(environ_cb, stickDpadOn());
+		return;
+	}
+	static const struct retro_input_descriptor all[] = {
 #define PAD(port) \
 		{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-Pad Left" }, \
 		{ port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-Pad Up" }, \
@@ -1239,9 +1257,20 @@ static void describeControls(void) {
 		{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Right Analog Y" },
 		PAD(0) PAD(1) PAD(2) PAD(3) PAD(4) PAD(5) PAD(6) PAD(7)
 #undef PAD
-		{ 0, 0, 0, 0, NULL },
 	};
-	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) desc);
+	// (pads without sticks: the left one is the D-pad, or nothing)
+	static struct retro_input_descriptor desc[sizeof all / sizeof *all + 1];
+	int n = 0;
+	for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+		unsigned const kind = padKind[all[i].port];
+		bool const plain = kind == PAD_DIGITAL || kind == PAD_NINE_BUTTON || kind == PAD_TRAIN;
+		if (all[i].device == RETRO_DEVICE_ANALOG && plain && (all[i].index != RETRO_DEVICE_INDEX_ANALOG_LEFT || !stickDpadOn())) continue;
+		desc[n] = all[i];
+		if (all[i].device == RETRO_DEVICE_ANALOG && plain) desc[n].description = all[i].id == RETRO_DEVICE_ID_ANALOG_X ? "Left / Right" : "Up / Down";
+		n++;
+	}
+	desc[n] = (struct retro_input_descriptor) { 0 };
+	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
 }
 
 bool retro_load_game(const struct retro_game_info* game) {
@@ -1290,7 +1319,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			log_cb(RETRO_LOG_ERROR, "arqPSX: %s\n", text);
 			return false;
 		}
-		arcadeControls(environ_cb);
+		describeControls();
 		rotation();
 		discs = arcGame.discCount;
 		discIndex = discs ? (unsigned) boardDiscAt(psx) : 0;
@@ -1491,14 +1520,11 @@ static uint16_t readPad(unsigned port) {
 		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 		buttons = (buttons & ~0xF0) | (y < -16384 ? 1 << 4 : 0) | (x > 16384 ? 1 << 5 : 0) | (y > 16384 ? 1 << 6 : 0) | (x < -16384 ? 1 << 7 : 0);
 	}
-	const char* dpad = optionValue(environ_cb, "arq_psx_analog_dpad");
-	if (dpad && !strcmp(dpad, "On") && !(d->dualShock && d->analogMode) && !d->dualAnalog) {
-		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-		int y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-		if (y < -16384) buttons |= 1 << 4;
-		if (x > 16384) buttons |= 1 << 5;
-		if (y > 16384) buttons |= 1 << 6;
-		if (x < -16384) buttons |= 1 << 7;
+	// (not where the stick has work of its own: an analog pad's, the neGcon's twist and the Jogcon's wheel)
+	bool const usesStick = (d->dualShock && d->analogMode) || d->dualAnalog || d->negcon || d->jogcon || d->mouse || d->gun || d->justifier;
+	if (!usesStick && stickDpadOn()) {
+		unsigned const held = stickDpadHeld(input_state_cb, port);
+		for (int i = 4; i < 8; i++) if (held >> ids[i] & 1) buttons |= 1 << i;
 	}
 	return buttons;
 }
@@ -1711,7 +1737,7 @@ static void padRumble(void) {
 void retro_run(void) {
 	input_poll_cb();
 	controlHotkeys();
-	if (psx->board) arcadeInput(psx, input_state_cb);
+	if (psx->board) arcadeInput(psx, input_state_cb, stickDpadOn());
 	for (unsigned port = 0; port < 8 && !psx->board; port++) {
 		struct Pad* d = sioPlayer(psx, (int) port);
 		if (!d) break;

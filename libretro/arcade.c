@@ -8,6 +8,7 @@
 #include "arcade/sets.h"
 #include "arcade/sys573.h"
 #include "psx.h"
+#include "stickdpad.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -113,13 +114,16 @@ static bool isAnalog(int kind) {
 	return kind == ARC_FIELD_PADDLE || kind == ARC_FIELD_PEDAL || kind == ARC_FIELD_BRAKE || kind == ARC_FIELD_STICK_X || kind == ARC_FIELD_STICK_Y;
 }
 
-void arcadeControls(retro_environment_t environment) {
-	static struct retro_input_descriptor list[160];
+static bool stickUsed[4];  // a wheel, a rod or a gun is on the left stick
+
+void arcadeControls(retro_environment_t environment, bool dpad) {
+	static struct retro_input_descriptor list[176];
 	static char names[160][32];
 	int n = 0;
 	bool seen[4][16][3];
 	memset(seen, 0, sizeof seen);
 	memset(clicks, 0, sizeof clicks);
+	memset(stickUsed, 0, sizeof stickUsed);
 	const struct ArcInputList* in = &arcInputs[arcGame.set->inputs];
 	for (int i = in->first; i < in->first + in->count; i++) {
 		for (int k = arcPorts[i].first; k < arcPorts[i].first + arcPorts[i].count; k++) {
@@ -151,6 +155,7 @@ void arcadeControls(retro_environment_t environment) {
 			int const slot = device == RETRO_DEVICE_JOYPAD ? 0 : index == RETRO_DEVICE_INDEX_ANALOG_RIGHT ? 2 : 1;
 			if (id > 15 || f->player > 3 || seen[f->player][id][slot] || n == 155) continue;
 			seen[f->player][id][slot] = true;
+			if (slot == 1 && index == RETRO_DEVICE_INDEX_ANALOG_LEFT) stickUsed[f->player] = true;
 			if (!f->player && device == RETRO_DEVICE_JOYPAD && (id == RETRO_DEVICE_ID_JOYPAD_L3 || id == RETRO_DEVICE_ID_JOYPAD_R3)) clicks[id == RETRO_DEVICE_ID_JOYPAD_R3] = true;
 			if (f->name) name = arcStrings[f->name];
 			if (name) snprintf(names[n], sizeof names[n], "%s", name);
@@ -161,6 +166,14 @@ void arcadeControls(retro_environment_t environment) {
 	}
 	if (!clicks[0]) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Service" };
 	if (!clicks[1]) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "Test Switch" };
+	for (unsigned port = 0; port < 4 && dpad; port++) {
+		if (stickUsed[port]) continue;
+		static const unsigned ways[2][2] = { { RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT }, { RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN } };
+		for (int y = 0; y < 2; y++) {
+			if (!seen[port][ways[y][0]][0] && !seen[port][ways[y][1]][0]) continue;
+			list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, y ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X, y ? "Up / Down" : "Left / Right" };
+		}
+	}
 	list[n] = (struct retro_input_descriptor) { 0 };
 	environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, list);
 }
@@ -192,12 +205,16 @@ static bool gun(struct Psx* p, retro_input_state_t state, unsigned port) {
 	return reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
 }
 
-void arcadeInput(struct Psx* p, retro_input_state_t state) {
+void arcadeInput(struct Psx* p, retro_input_state_t state, bool dpad) {
 	bool const guns = boardHasGuns(p);
 	for (unsigned port = 0; port < 4; port++) {
 		uint32_t held = 0;
 		for (int i = 0; i < 10; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, buttonIds[i])) held |= buttonBits[i];
 		for (size_t i = 0; i < sizeof others / sizeof *others; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, others[i].id)) held |= others[i].bit;
+		if (dpad && !stickUsed[port] && !(guns && port < 2)) {
+			unsigned const ways = stickDpadHeld(state, port);
+			for (int i = 0; i < 4; i++) if (ways >> others[i].id & 1) held |= others[i].bit;
+		}
 		if (!port) {
 			if (!clicks[0] && (held & SYS573_BUTTON9)) held |= SYS573_SERVICE;
 			if (!clicks[1] && (held & SYS573_BUTTON10)) held |= SYS573_TEST;
