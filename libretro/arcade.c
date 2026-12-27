@@ -247,6 +247,14 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			if (at == n) n++;
 		}
 	}
+	if (!strncmp(arcGame.set->machine, "ns10_ippo", 9)) {  // (MAME has the punch pad's sensors as buttons)
+		static const char* const more[] = { "Hard Punch", "Medium Punch", "Light Punch", "Select", "Select" };
+		unsigned const ids[] = { buttonIds[0], buttonIds[1], buttonIds[2], RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT };
+		int out = 0;
+		for (int i = 0; i < n; i++) if (!strstr(list[i].description, "Sensor")) list[out++] = list[i];
+		n = out;
+		for (int i = 0; i < 5; i++) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, ids[i], more[i] };
+	}
 	if (!strcmp(arcGame.set->machine, "kdeadeye")) for (unsigned port = 0; port < 2; port++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Reload" };
 	if (!strcmp(arcGame.set->machine, "tmosh")) {
 		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Pulse Slower" };

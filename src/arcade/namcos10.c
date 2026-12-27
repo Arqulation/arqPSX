@@ -58,6 +58,17 @@ struct Extra {
 	uint8_t outB;
 };
 
+// The boxing games' pad, which a solenoid stands up and a punch knocks down. Sensors at its foot, half way and at its
+// top tell the game where it is, and it measures the punch by the time between them.
+struct PunchPad {
+	int32_t at;        // 0 down, PAD_TOP up
+	int32_t speed;     // what it moves in a tick of 64 cycles
+	int64_t movedAt;
+	uint32_t held;     // the punch buttons, as last seen
+	bool lifts;        // the solenoid is on
+};
+enum { PAD_TOP = 1 << 24, PAD_TICK = 64 };
+
 struct Sys10 {
 	struct Atapi drive;
 	struct Extra extra;
@@ -95,6 +106,8 @@ struct Sys10 {
 	int64_t dirtyAt;
 	bool log, sticks, scope;  // (sticks and a rifle's scope: how a game is aimed)
 	struct Ns10Mp3* mp3;     // the ROM board with music
+	bool punches;            // a boxing game, with the pad below
+	struct PunchPad pad;
 };
 
 // (the processors' calls have no argument for whose they are: the one board there is)
@@ -427,6 +440,46 @@ static uint16_t nameRead(struct Sys10* s) {
 	return v;
 }
 
+// How long a full swing takes, in ms: rising, and by each punch button, the hardest first (about 180, 120 and 76 kgw)
+enum { PAD_RISES = 250 };
+static const uint8_t punches[3] = { 130, 160, 200 };
+
+static int32_t padSpeed(int ms) {
+	return (int32_t) ((int64_t) PAD_TOP * PAD_TICK * 1000 / ((int64_t) CPU_HZ * ms));
+}
+static void padTo(struct Psx* p) {
+	struct PunchPad* const d = &p->sys10->pad;
+	int64_t const ticks = (p->cycles - d->movedAt) / PAD_TICK;
+	d->movedAt += ticks * PAD_TICK;
+	int64_t const at = d->at + (ticks > PAD_TOP ? PAD_TOP : ticks) * d->speed;
+	d->at = (int32_t) (at < 0 ? 0 : at > PAD_TOP ? PAD_TOP : at);
+	if (!d->at || d->at == PAD_TOP) d->speed = 0;
+}
+static void padLift(struct Psx* p, bool on) {
+	struct PunchPad* const d = &p->sys10->pad;
+	padTo(p);
+	if (on && !d->lifts) d->speed = padSpeed(PAD_RISES);
+	if (on != d->lifts && p->sys10->log) fprintf(stderr, "sys10: pad's solenoid %d at frame time %.2f s\n", on, (double) p->cycles / CPU_HZ);
+	d->lifts = on;
+}
+static void padPunch(struct Psx* p, uint32_t held) {
+	struct PunchPad* const d = &p->sys10->pad;
+	static const uint32_t buttons[3] = { SYS573_BUTTON1, SYS573_BUTTON2, SYS573_BUTTON3 };
+	padTo(p);
+	for (int i = 0; i < 3; i++) if (held & ~d->held & buttons[i] && d->at) {
+		d->speed = -padSpeed(punches[i]);
+		break;
+	}
+	d->held = held;
+}
+// Its sensors as IN1 has them, and the player standing in front of it with nothing in its way
+static uint32_t padSensors(struct Psx* p) {
+	struct PunchPad* const d = &p->sys10->pad;
+	padTo(p);
+	int const part = d->at / (PAD_TOP / 16);
+	return 0x10u | (part < 1 ? 2 : 0) | (part >= 6 && part < 10 ? 4 : 0) | (part >= 15 ? 8 : 0);
+}
+
 uint16_t sys10Read(struct Psx* p, uint32_t a) {
 	struct Sys10* const s = p->sys10;
 	if (s->mp3 && a >= 0x1F300000 && a < 0x1F340000) return ns10Mp3Read(s->mp3, p->cycles, a);
@@ -456,7 +509,12 @@ uint16_t sys10Read(struct Psx* p, uint32_t a) {
 	switch (a) {
 	case 0x1FBA0000: return (uint16_t) namcoPort("SYSTEM", 0xFFFF, s->held, 0);
 	case 0x1FBA0002: return nameRead(s);
-	case 0x1FBA0004: case 0x1FBA0006: return half(namcoPort("IN1", 0xFFFFFFFF, s->held, 0), a);
+	case 0x1FBA0004: case 0x1FBA0006:
+		if (s->punches) {
+			uint32_t const selects = s->held[0] & (SYS573_LEFT | SYS573_RIGHT) ? 0x8000 : 0;
+			return half((namcoPort("IN1", 0xFFFFFFFF, s->held, 0) & ~(0x701Eu | selects)) | padSensors(p), a);
+		}
+		return half(namcoPort("IN1", 0xFFFFFFFF, s->held, 0), a);
 	case 0x1FBA0008: return s->i2cClock;
 	case 0x1FBA000A: return s->i2cData && !s->i2cAnswers;
 	case 0x1FBA001A: return s->ints;
@@ -510,6 +568,7 @@ void sys10Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		case 0x1F460000: if (!(s->control & 4)) s->chip = v; return;
 		case 0x1F468000: s->order = (uint16_t) (v << 8 | v >> 8); return;
 		case 0x1F470000: s->control = v; return;
+		case 0x1F478000: if (s->punches) padLift(p, v & 1); return;
 		}
 	}
 	if (a >= 0x1FBC0000 && a < 0x1FBC0010) {
@@ -543,6 +602,7 @@ void sys10Audio(struct Psx* p, int16_t* samples, int n) {
 void sys10Input(struct Psx* p, int player, uint32_t held) {
 	struct Sys10* const s = p->sys10;
 	s->held[player & 3] = held;
+	if (s->punches && !player) padPunch(p, held);
 	if (s->io != NS10_MGEXIO) return;
 	uint32_t const coins = ~namcoPort("MGEXIO_COIN", 0xFF, s->held, 0);
 	for (int i = 0; i < 2; i++) {
@@ -621,7 +681,8 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 		snprintf(problem, size, "its ROM board isn't emulated yet");
 		goto fail;
 	}
-	s->order = !strncmp(machine, "ns10_ippo", 9) ? 0x5300 : 0xAAAA;
+	s->punches = !strncmp(machine, "ns10_ippo", 9);
+	s->order = s->punches ? 0x5300 : 0xAAAA;
 	uint32_t const chipSize = (s->big ? 65536u : 32768u) * PAGE;
 	for (int i = 0; i < s->count; i++) {
 		char tag[8];
@@ -718,6 +779,12 @@ void sys10State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->driveIrq);
 	STATE(s, b->nameBit);
 	STATE(s, b->nameByte);
+	STATE(s, b->pad);
+	if (s->load && s->data) {
+		STATE_BOOLS(&b->pad.lifts);
+		b->pad.at = b->pad.at < 0 ? 0 : b->pad.at > PAD_TOP ? PAD_TOP : b->pad.at;
+		b->pad.movedAt = stateClamp(b->pad.movedAt, 0, p->cycles);
+	}
 	STATE(s, b->i2cBit);
 	STATE(s, b->i2cClock);
 	STATE(s, b->i2cData);
