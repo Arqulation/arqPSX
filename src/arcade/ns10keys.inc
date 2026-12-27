@@ -13,6 +13,8 @@ static uint16_t gamsharaBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; retur
 static uint16_t gegemdbBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 3) & (odd(c & 0xB048A913) ^ odd(p & 0x240CA913)) & 1) << 9; }
 static uint64_t gegemdbStart(int iv) { static const uint64_t values[16] = { 0x2CF001F, 0x2CF0087, 0x24100CE, 0xC7005E, 0xE0055, 0x2410056, 0x80001C, 0xE00CD, 0x49008F, 0x800084, 0x490017, 0x288005D, 0xC700C6, 0x28800C5, 0x206008C, 0x2060014 }; return values[iv]; }
 static uint16_t gjspaceBits(uint64_t c, uint64_t p) { (void) c; (void) p; return 0; }
+static uint16_t kd2001Bits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 12) & (odd(c & 0xEDF0D9AE02F2) ^ odd(p & 0x04491C8602F2)) & 1) << 2; }
+static uint64_t kd2001Start(int iv) { static const uint64_t values[16] = { 0x2390315, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0 }; return values[iv]; }
 static uint16_t keroroBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m>>4) & ((m>>24) ^ (m>>26)) & 1) << 6; }
 static uint64_t keroroStart(int iv) { static const uint64_t values[16] = { 0x0000, 0x0602, 0x0302, 0x0101, 0x0203, 0x0802, 0x0603, 0x0303, 0x0001, 0x0803, 0x0501, 0x0500, 0x0202, 0x0100, 0x0401, 0x0400, }; return values[iv]; }
 static uint16_t knpuzzleBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 0x13) & (odd(0x0000000014001290ULL & c) ^ odd(0x0000000000021290ULL & p)) & 1) << 1; }
@@ -77,10 +79,10 @@ static const struct Key keys[] = {
 		{ 0x240, 0xD617EB0F1AB1, 0x451111C0, 0x13B1F44, 0xAAB0B356ABCE, 0x7CA76B89602A, 0x1800, 0x31D1303, 0x801, 0x30111160, 0x1AB3978, 0xC131B160, 0x1110, 0x8002, 0xE1113540, 0xD617FDCE8BFC },
 		{ 0x8240, 0x2F301AB1, 0x50011C0, 0x412817C4, 0x4C338ABC6, 0x46108602A, 0x5800, 0xC3081347, 0x801, 0x61001160, 0x61183978, 0xE520B142, 0x1101, 0xA002, 0x29001740, 0xA4309BFC },
 	},
-	{ "ns10_kd2001", KEY_PLAIN, 2, false, NS10_NO_IO, 0x0, NULL, NULL,
+	{ "ns10_kd2001", KEY_FORMULA, 2, false, NS10_NO_IO, 0x2A, kd2001Bits, kd2001Start,
 		{ 12, 15, 14, 13, 9, 8, 11, 10, 6, 5, 4, 7, 2, 3, 0, 1 },
-		{ 0x0 },
-		{ 0x0 },
+		{ 0xAFF1D6166570, 0xBD043C802613, 0x121EE302582, 0xE2904311A3F9, 0x72681DE967F8, 0x6CE5A6459A69, 0x2CE98B46AED2, 0x4F74E42871A1, 0x1F98B2A22F60, 0xB27C057BF901, 0x6DF03D13D678, 0x20FA26827A86, 0x3F09250A84F0, 0xDD8E9034502, 0x400C52B3DD69, 0x524C168A97F1 },
+		{ 0x460EAB26E170, 0x113E98882613, 0xA96F57302792, 0xC388E95FA3FD, 0x68E4ED67F8, 0x504C238E9A69, 0x26E25B99EED2, 0x9056D9FAF1A1, 0xA418DA682760, 0xF7C6A82DF809, 0xA470ED45C678, 0xF97A8E567A02, 0x85EEF54A84F0, 0xF6D8F9176402, 0x76AE8EA7DD79, 0x246E09C097B3 },
 	},
 	{ "ns10_keroro", KEY_FORMULA, 2, true, NS10_MGEXIO, 0xEE91, keroroBits, keroroStart,
 		{ 14, 15, 12, 13, 10, 8, 11, 9, 4, 5, 7, 6, 2, 1, 0, 3 },
