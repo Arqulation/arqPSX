@@ -29,7 +29,7 @@ enum {
 	FLASH_SIZE = 0x800000, FLASH_BLOCK = 0x20000, FLASH_SETTINGS = 0x40000,  // (and on the earlier ROM board)
 	EXTRA_RAM = 0x8000, EXTRA_LOW = 0x3000,
 	COIN_PART = SECOND / 40, WATCHDOG_TIME = 3 * SECOND, HOPPER_PART = SECOND / 10,
-	INT_DRIVE = 1 << 2, INT_TICK = 1 << 3,
+	INT_EXTRA = 1 << 1, INT_DRIVE = 1 << 2, INT_TICK = 1 << 3,
 };
 
 enum NandMode { NAND_IDLE, NAND_READS, NAND_PROGRAMS, NAND_ERASES, NAND_STATUS, NAND_NAMES };
@@ -293,6 +293,12 @@ static uint8_t h8Read(uint32_t a) {
 	return a < 0x80000 ? owner->sys10->extra.ram[a & (EXTRA_RAM - 1)] : 0;
 }
 static void h8Write(uint32_t a, uint8_t v) {
+	if (a == 0x60000) {  // its answer to what the game asked: the game is interrupted in turn
+		h8Interrupt(&owner->sys10->extra.h8, 0, false);
+		owner->sys10->ints |= INT_EXTRA;
+		psxIrq(owner, IRQ_LIGHTPEN);
+		return;
+	}
 	uint8_t* const to = &owner->sys10->extra.ram[a & (EXTRA_RAM - 1)];
 	if (a >= 0x80000 || *to == v) return;
 	*to = v;
@@ -355,6 +361,7 @@ static void extraTo(struct Psx* p) {
 		if (!e->alive) {
 			e->alive = true;
 			h8Power(&e->h8, H8_3007_SMALL);
+			if (e->control & 2) h8Interrupt(&e->h8, 0, true);
 		}
 		h8Run(&e->h8, &s->h8Bus, (p->cycles - e->at) * 64 / 147);
 	}
@@ -363,14 +370,14 @@ static void extraSwitch(struct Psx* p, uint16_t v) {
 	struct Sys10* const s = p->sys10;
 	struct Extra* const e = &s->extra;
 	bool const on = v & 1, was = e->control & 1;
-	if (s->io == NS10_MGEXIO && on && was && e->alive && ((e->control ^ v) & 2)) h8Interrupt(&e->h8, 0, !(v & 2));  // (some games ask it now and then whether it still runs)
+	if (on && was && e->alive && s->io == NS10_MGEXIO && (v & ~e->control & 2)) h8Interrupt(&e->h8, 0, true);  // (some games ask it now and then whether it still runs)
 	e->control = v;
 	if (on == was) return;
 	e->runs = on;
 	e->alive = false;
 	e->at = p->cycles;
 	if (on && s->io == NS10_EXIO) tmp95Power(&e->mcu, &s->mcuBus);
-	if (on && s->io == NS10_MGEXIO) e->at += SECOND / 25;  // (one game times how long it takes to start)
+	if (on && s->io == NS10_MGEXIO) e->at += SECOND / 5;  // (its start-up time: some games miss an answer that comes within 40 ms, all take 100 to 400)
 }
 
 // --- the drive, the clock and the serial device
