@@ -3763,6 +3763,7 @@ static void glUploadAll(struct Glr* glr, void* arg) {
 
 #define GPU_STATE offsetof(struct Gpu, clut)
 #define GPU_STATE_SIZE (offsetof(struct Gpu, ditherLut) - GPU_STATE)
+_Static_assert((offsetof(struct Gpu, clut) & 7) == (sizeof(void*) & 7), "save states keep 1.3's padding");
 
 // Puts another GPU that draws for this one (with its own VRAM, drawn lines and renderer) into this one's
 // current state. gpuPartner copies the VRAM as well.
