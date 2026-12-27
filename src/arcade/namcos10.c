@@ -69,6 +69,15 @@ struct PunchPad {
 };
 enum { PAD_TOP = 1 << 24, PAD_TICK = 64 };
 
+// The football game's trackballs, a unit on the input board's serial line: what's sent and answered are ten bytes, and an
+// answer has how far each of the four balls has rolled across and up, as counts of 8 bits that go around.
+enum { BALL_PACKET = 10 };
+struct Balls {
+	uint8_t got[BALL_PACKET], answer[BALL_PACKET];
+	uint8_t gotten, left;
+	uint8_t rolled[8];
+};
+
 struct Sys10 {
 	struct Atapi drive;
 	struct Extra extra;
@@ -108,6 +117,8 @@ struct Sys10 {
 	struct Ns10Mp3* mp3;     // the ROM board with music
 	bool punches;            // a boxing game, with the pad below
 	struct PunchPad pad;
+	bool rolls;              // the football game, with the balls below
+	struct Balls balls;
 };
 
 // (the processors' calls have no argument for whose they are: the one board there is)
@@ -219,12 +230,60 @@ static void cipherSwitch(struct Sys10* s, uint16_t v) {
 
 // --- the input boards
 
+static void extraTo(struct Psx* p);
+
 static uint16_t mcuAnalog(unsigned channel) {
 	static const char* const tags[8] = { "EXIO_ANALOG1", "EXIO_ANALOG2", "EXIO_ANALOG3", "EXIO_ANALOG4", "EXIO_ANALOG5", "EXIO_ANALOG6", "EXIO_ANALOG7", "EXIO_ANALOG8" };
 	const struct Sys10* const s = owner->sys10;
 	if (channel > 1) return 0;
 	unsigned const n = (s->extra.mcu.reg[TMP95_P7] & 3u) * 2 + channel;  // (a switch chooses which two it sees)
 	return s->sticks ? s->analog[n] : (uint16_t) namcoPort(tags[n], 0, s->held, 0);
+}
+
+static void ballsSent(uint8_t v) {
+	struct Balls* const b = &owner->sys10->balls;
+	if (!b->gotten && v != 0xB1 && v != 0xF0 && v != 0xA0) return;
+	b->got[b->gotten++] = v;
+	if (b->gotten < BALL_PACKET) return;
+	b->gotten = 0;
+	memcpy(b->answer, b->got, sizeof b->answer);  // (a test's comes back as it is)
+	if (b->got[0] == 0xB1) {
+		uint8_t sum = 0;
+		memcpy(b->answer + 1, b->rolled, sizeof b->rolled);
+		for (int i = 0; i < BALL_PACKET - 1; i++) sum = (uint8_t) (sum + b->answer[i]);
+		b->answer[BALL_PACKET - 1] = sum;
+	}
+	b->left = BALL_PACKET;
+}
+static uint16_t ballsAnswer(void) {
+	struct Balls* const b = &owner->sys10->balls;
+	return b->left ? 0x100 | b->answer[BALL_PACKET - b->left--] : 0;
+}
+void sys10Roll(struct Psx* p, int player, int x, int y) {
+	uint8_t* const at = &p->sys10->balls.rolled[(player & 3) * 2];
+	extraTo(p);
+	at[0] = (uint8_t) (at[0] + x);
+	at[1] = (uint8_t) (at[1] + y);
+}
+bool sys10HasBalls(const struct Psx* p) {
+	return p->sys10->rolls;
+}
+// Its IN1: the players on the left and on the right each have three buttons to pick with
+static uint32_t ballsButtons(const struct Sys10* s) {
+	static const uint32_t switches = SYS573_START | SYS573_COIN | SYS573_SERVICE | SYS573_TEST;
+	uint32_t const held[4] = { s->held[0] & switches, s->held[1] & switches, s->held[2] & switches, s->held[3] & switches };
+	uint32_t const left = s->held[0] | s->held[1], right = s->held[2] | s->held[3];
+	uint32_t v = namcoPort("IN1", 0xFFFFFFFF, held, 0);
+	if (left & SYS573_BUTTON5) v &= ~0x0002u;
+	if (left & SYS573_BUTTON6) v &= ~0x0200u;
+	if (left & SYS573_BUTTON3) v &= ~0x0080u;
+	if (right & SYS573_BUTTON5) v &= ~0x0001u;
+	if (right & SYS573_BUTTON6) v &= ~0x0100u;
+	if (right & SYS573_BUTTON3) v &= ~0x8000u;
+	if (s->held[0] & SYS573_DOWN) v &= ~0x0004u;
+	if (s->held[0] & SYS573_UP) v &= ~0x0008u;
+	if (s->held[0] & SYS573_BUTTON4) v &= ~0x0010u;
+	return v;
 }
 
 static int64_t h8Now(const struct Extra* e) {
@@ -510,6 +569,7 @@ uint16_t sys10Read(struct Psx* p, uint32_t a) {
 	case 0x1FBA0000: return (uint16_t) namcoPort("SYSTEM", 0xFFFF, s->held, 0);
 	case 0x1FBA0002: return nameRead(s);
 	case 0x1FBA0004: case 0x1FBA0006:
+		if (s->rolls) return half(ballsButtons(s), a);
 		if (s->punches) {
 			uint32_t const selects = s->held[0] & (SYS573_LEFT | SYS573_RIGHT) ? 0x8000 : 0;
 			return half((namcoPort("IN1", 0xFFFFFFFF, s->held, 0) & ~(0x701Eu | selects)) | padSensors(p), a);
@@ -603,6 +663,8 @@ void sys10Input(struct Psx* p, int player, uint32_t held) {
 	struct Sys10* const s = p->sys10;
 	s->held[player & 3] = held;
 	if (s->punches && !player) padPunch(p, held);
+	enum { ROLL = 12 };  // (a frame, by the D-pad)
+	if (s->rolls) sys10Roll(p, player, held & SYS573_LEFT ? -ROLL : held & SYS573_RIGHT ? ROLL : 0, held & SYS573_UP ? -ROLL : held & SYS573_DOWN ? ROLL : 0);
 	if (s->io != NS10_MGEXIO) return;
 	uint32_t const coins = ~namcoPort("MGEXIO_COIN", 0xFF, s->held, 0);
 	for (int i = 0; i < 2; i++) {
@@ -712,6 +774,8 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 	if (table) s->extraName = 0x32;  // (the gun game's has no processor)
 	s->sticks = !strncmp(machine, "ns10_gahaha", 11);
 	s->mcuBus = (struct Tmp95Bus) { .ram = s->extra.ram, .low = s->extra.low, .analog = mcuAnalog };
+	s->rolls = !strcmp(machine, "ns10_nflclsfb");
+	if (s->rolls) s->mcuBus.send = ballsSent, s->mcuBus.receive = ballsAnswer;
 	s->h8Bus = (struct H8Bus) { .rom = s->extra.ram, .romMask = EXTRA_RAM - 1, .read = h8Read, .write = h8Write, .in = h8In, .out = h8Out };
 	const struct ArcMemory* const kept = arcMemory("exio:nvram");
 	if (kept) memcpy(s->extra.ram, kept->data, kept->size < EXTRA_RAM ? kept->size : EXTRA_RAM);
@@ -780,8 +844,11 @@ void sys10State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->nameBit);
 	STATE(s, b->nameByte);
 	STATE(s, b->pad);
+	STATE(s, b->balls);
 	if (s->load && s->data) {
 		STATE_BOOLS(&b->pad.lifts);
+		b->balls.gotten %= BALL_PACKET;
+		if (b->balls.left > BALL_PACKET) b->balls.left = 0;
 		b->pad.at = b->pad.at < 0 ? 0 : b->pad.at > PAD_TOP ? PAD_TOP : b->pad.at;
 		b->pad.movedAt = stateClamp(b->pad.movedAt, 0, p->cycles);
 	}

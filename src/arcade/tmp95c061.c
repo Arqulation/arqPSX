@@ -9,9 +9,9 @@
 
 enum {
 	TRUN = 0x20, TREG0 = 0x22, TREG1 = 0x23, T01MOD = 0x24, TREG2 = 0x26, TREG3 = 0x27, T23MOD = 0x28,
-	TREG4 = 0x30, T4MOD = 0x38, TREG6 = 0x40, T5MOD = 0x48, ADREG = 0x60, ADMOD = 0x6D, INTE = 0x70, INTE_END = 0x7B, DMAV = 0x7C,
+	TREG4 = 0x30, T4MOD = 0x38, TREG6 = 0x40, T5MOD = 0x48, SC0BUF = 0x50, BR0CR = 0x53, ADREG = 0x60, ADMOD = 0x6D, INTE = 0x70, INTE_END = 0x7B, DMAV = 0x7C,
 };
-enum Vectors { V_INT0 = 0x28, V_T0 = 0x40, V_TR4 = 0x50, V_TR6 = 0x58, V_AD = 0x70, V_TC0 = 0x74 };
+enum Vectors { V_INT0 = 0x28, V_T0 = 0x40, V_TR4 = 0x50, V_TR6 = 0x58, V_RX0 = 0x60, V_TX0 = 0x64, V_AD = 0x70, V_TC0 = 0x74 };
 
 // the vector of each half of the priority registers, from INTE on
 static const uint8_t sources[INTE_END - INTE][2] = {
@@ -83,11 +83,42 @@ static void timer16(int n, unsigned at, unsigned mode, unsigned vector, const un
 	}
 }
 
-// The timers and the converter brought up to now
+// The clocks a byte takes on the first serial line, with its start and stop bits: by its own rate generator
+static uint32_t byteTime(void) {
+	uint8_t const rate = chip->reg[BR0CR];
+	uint32_t const divides = rate & 15 ? rate & 15 : 16;
+	return (4u << (rate >> 4 & 3) * 2) * divides * 16 * 10;
+}
+static void nextComes(void) {
+	chip->comes = wires->receive();
+	chip->receives = chip->comes ? byteTime() : 0;
+}
+static void serial(uint32_t clocks) {
+	if (chip->receives) {
+		if (chip->receives > clocks) chip->receives -= clocks;
+		else {
+			chip->received = (uint8_t) chip->comes;
+			ask(V_RX0);
+			nextComes();
+		}
+	}
+	if (chip->sends) {
+		if (chip->sends > clocks) chip->sends -= clocks;
+		else {
+			chip->sends = 0;
+			wires->send(chip->reg[SC0BUF]);
+			ask(V_TX0);
+			if (!chip->receives) nextComes();
+		}
+	}
+}
+
+// The timers, the converter and the serial line brought up to now
 static void count(void) {
 	uint32_t const clocks = (uint32_t) (chip->clock - chip->counted);
 	chip->counted = chip->clock;
 	if (!clocks) return;
+	if (wires->send) serial(clocks);
 	if (chip->reg[TRUN] & 0x80) {
 		uint32_t const was = chip->prescaler, is = was + clocks;
 		chip->prescaler = is & 2047;
@@ -123,6 +154,8 @@ static void plan(void) {
 	uint32_t next = 1u << 20;
 	uint8_t const run = chip->reg[TRUN];
 	if (chip->converts) next = chip->converts;
+	if (chip->sends && chip->sends < next) next = chip->sends;
+	if (chip->receives && chip->receives < next) next = chip->receives;
 	for (int n = 0; run & 0x80 && n < 4; n++) {
 		if (!(run >> n & 1)) continue;
 		uint8_t const mode = chip->reg[n & 2 ? T23MOD : T01MOD], *match = &chip->reg[n & 2 ? TREG2 : TREG0];
@@ -169,7 +202,7 @@ static uint8_t registerRead(unsigned a) {
 	}
 	if ((wires->in && a == TMP95_PB) || (a >= ADREG && a < ADMOD && chip->reg[ADMOD] & 0x80)) acted = true;
 	if (wires->in && (a == TMP95_P7 || a == TMP95_PA || a == TMP95_PB)) return wires->in(a);
-	return chip->reg[a];
+	return a == SC0BUF && wires->send ? chip->received : chip->reg[a];
 }
 static void registerSet(unsigned a, uint8_t v) {
 	if (a == TRUN) {
@@ -189,6 +222,7 @@ static void registerSet(unsigned a, uint8_t v) {
 		for (int i = 0; i < 2; i++) if (!(v & (i ? 0x80 : 0x08))) chip->asked &= ~((uint64_t) 1 << sources[a - INTE][i] / 4);
 	}
 	chip->reg[a] = v;
+	if (a == SC0BUF && wires->send) chip->sends = byteTime();
 	if (wires->out && (a == TMP95_P7 || a == TMP95_PA)) wires->out(a, v);
 }
 
@@ -319,6 +353,8 @@ void tmp95Loaded(struct Tmp95* c, const struct Tmp95Bus* bus) {
 	chip = c, wires = bus;
 	c->prescaler &= 2047;
 	if (c->converts > 320) c->converts = 320;
+	if (c->sends > 1 << 20) c->sends = 1 << 20;
+	if (c->receives > 1 << 20) c->receives = 1 << 20;
 	if (c->counted > c->clock || c->counted < c->clock - (1 << 20)) c->counted = c->clock;
 	if (c->due > c->counted + (1 << 20)) c->due = c->counted + (1 << 20);
 	tlcsLoaded();

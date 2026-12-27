@@ -27,6 +27,8 @@ uint32_t sys10DmaWord(struct Psx* p);
 void sys10Audio(struct Psx* p, int16_t* samples, int n);
 void sys10Input(struct Psx* p, int player, uint32_t held);
 void sys10Analog(struct Psx* p, int n, uint16_t value);  // 1 to 8: the sticks' ways, 10 bits
+void sys10Roll(struct Psx* p, int player, int x, int y);  // a trackball, by counts
+bool sys10HasBalls(const struct Psx* p);
 bool sys10HasGuns(const struct Psx* p);
 void sys10Gun(struct Psx* p, int player, float x, float y);
 int64_t sys10SettingsDirty(const struct Psx* p);

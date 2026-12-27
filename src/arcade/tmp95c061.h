@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // Toshiba's TMP95C061 microcontroller, as System 10's input board uses it: the TLCS-900/H with its timers, converter,
-// interrupts and micro DMA; and its MP3 ROM board too, with more memory. Its serial lines have nobody at the other end.
+// interrupts and micro DMA; and its MP3 ROM board too, with more memory. Of its serial lines only the first may have somebody at the other end.
 struct Tmp95 {
 	struct Tlcs900 cpu;
 	int64_t clock;        // since the power came
@@ -18,6 +18,9 @@ struct Tmp95 {
 	uint64_t asked;       // the interrupts, a bit for each vector (vector / 4)
 	uint32_t prescaler;
 	uint32_t converts;    // clocks the converter still needs, 0 at rest
+	uint32_t sends, receives;  // clocks until a byte has gone or come on the first serial line, 0 at rest
+	uint16_t comes;       // the one that's coming, with bit 8 set
+	uint8_t received;
 	uint16_t count[6];    // timers 0 to 3 (8 bits), 4 and 5 (16 bits)
 	uint16_t values[4];
 	uint8_t reg[128];     // its registers as written
@@ -32,6 +35,8 @@ struct Tmp95Bus {
 	void (*write)(uint32_t a, uint8_t v);
 	uint8_t (*in)(unsigned port);          // the ports' pins, by their register
 	void (*out)(unsigned port, uint8_t v);
+	void (*send)(uint8_t v);               // the first serial line, when there: a byte has gone out
+	uint16_t (*receive)(void);             // the next one for the chip, with bit 8 set, or 0
 	uint32_t vectors;
 	bool wide;                             // 16 bits at a time
 };

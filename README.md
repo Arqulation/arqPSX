@@ -109,11 +109,12 @@ arqPSX's own, from MAME's descriptions.
 Namco's System 10 runs from the set's zip, and its settings are kept in `<set>.nv`. The two `gahaha` games have two sticks for each player: the pad's.
 `ptblank3` and `gunbalina` are played with light guns or the left stick, and `g13jnr`'s rifle with either, too; its Scope Sensor button is
 for taking the eye off the scope. In `ippo` and `ippo2` three buttons punch the pad hard, medium or light once it stands up, and the D-pad's
-left and right are the cabinet's Select button. The games with music in MP3 (`g13jnr`, `nicetsuk` and `squizchs`) have their second processor and decoder. How the games are
+left and right are the cabinet's Select button. `nflclsfb` is for up to four, each with a trackball: the left stick, a mouse or the D-pad;
+L, R and Y pick teams and plays. The games with music in MP3 (`g13jnr`, `nicetsuk` and `squizchs`) have their second processor and decoder. How the games are
 scrambled is after MAME's BSD-licensed code (by Andreas Naive, smf and windyfairy), its keys included; the rest is arqPSX's own, from MAME's
 descriptions, with Arqulators' shared TLCS-900 and H8. What doesn't play there: `kd2001`, `slotouji` and `gegemdb` (nobody knows yet how they're
 scrambled), the drum games without their CD-ROM's CHD, in a folder of the set's name beside the zip,
-`nflclsfb`'s trackball, and the medal games, which stop where the cabinet's motors and sensors should answer.
+and the medal games, which stop where the cabinet's motors and sensors should answer.
 
 The later drum sets need the unit that links cabinets, on the board's serial port. It has a disc of its own (the second
 CHD in MAME's list), and one cabinet with its unit is what's emulated. Where a set's unit disc was never dumped, another

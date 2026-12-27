@@ -4,6 +4,7 @@
 #include "arcade.h"
 
 #include "arcade/board.h"
+#include "arcade/namcos10.h"
 #include "arcade/namcos11.h"
 #include "arcade/gv.h"
 #include "arcade/sets.h"
@@ -21,7 +22,7 @@ static char settingsPath[4096], flashPath[4096];
 static bool settingsFailed, flashFailed;
 static uint8_t knobs[2];
 static bool knobWas[2][2];
-static float rolled[2][2];  // what's left of a step of the trackballs
+static float rolled[4][2];  // what's left of a step of the trackballs
 static float turned[2];     // the part of a step that a turntable has gone
 static float aim[3][2];  // where each gun points, 0 to 1 across and down
 static bool clicks[2];  // whether the cabinet has buttons on player 1's L3 and R3, else the service and test switches
@@ -255,6 +256,23 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 		n = out;
 		for (int i = 0; i < 5; i++) list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, ids[i], more[i] };
 	}
+	if (!strcmp(arcGame.set->machine, "ns10_nflclsfb")) {  // (MAME has none of its trackballs, and its buttons for all in one place)
+		static const struct { unsigned id; const char* name; } keys[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_START, "Start" }, { RETRO_DEVICE_ID_JOYPAD_B, "Pass 1" }, { RETRO_DEVICE_ID_JOYPAD_A, "Pass 2" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "Choose Left" }, { RETRO_DEVICE_ID_JOYPAD_R, "Choose Right" }, { RETRO_DEVICE_ID_JOYPAD_Y, "Decide" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Roll Left" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Roll Right" }, { RETRO_DEVICE_ID_JOYPAD_UP, "Roll Up" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Roll Down" },
+		};
+		int out = 0;
+		for (int i = 0; i < n; i++) if (list[i].device == RETRO_DEVICE_JOYPAD && list[i].id == RETRO_DEVICE_ID_JOYPAD_SELECT) list[out++] = list[i];
+		n = out;
+		for (unsigned port = 0; port < 4; port++) {
+			for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, keys[i].id, keys[i].name };
+			for (unsigned y = 0; y < 2; y++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, y ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X, y ? "Trackball Y" : "Trackball X" };
+			stickUsed[port] = true;
+		}
+		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Test Menu Enter" };
+		clicks[0] = false;  // (none of these is on L3)
+	}
 	if (!strcmp(arcGame.set->machine, "kdeadeye")) for (unsigned port = 0; port < 2; port++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Reload" };
 	if (!strcmp(arcGame.set->machine, "tmosh")) {
 		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Pulse Slower" };
@@ -313,9 +331,9 @@ static bool gun(struct Psx* p, retro_input_state_t state, unsigned port) {
 	return reloads || state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) != 0;
 }
 
-// Konami's GV: trackballs by the left stick or a mouse, and a player's pulse and sweat
-static void readGv(struct Psx* p, retro_input_state_t state) {
-	for (unsigned port = 0; port < 2; port++) {
+// Trackballs, by the left stick or a mouse
+static void readBalls(struct Psx* p, retro_input_state_t state) {
+	for (unsigned port = 0; port < (p->gv ? 2 : 4); port++) {
 		int steps[2];
 		for (int k = 0; k < 2; k++) {
 			float v = (float) state(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, k ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X) / 32767.0f;
@@ -325,8 +343,13 @@ static void readGv(struct Psx* p, retro_input_state_t state) {
 			rolled[port][k] -= (float) steps[k];
 			steps[k] += state(port, RETRO_DEVICE_MOUSE, 0, k ? RETRO_DEVICE_ID_MOUSE_Y : RETRO_DEVICE_ID_MOUSE_X);
 		}
-		gvRoll(p, (int) port, steps[0], steps[1]);
+		if (p->gv) gvRoll(p, (int) port, steps[0], steps[1]);
+		else sys10Roll(p, (int) port, steps[0], steps[1]);
 	}
+}
+// Konami's GV: a player's pulse and sweat
+static void readGv(struct Psx* p, retro_input_state_t state) {
+	readBalls(p, state);
 	// (L2 and R2 take the pulse from 80 beats a minute to 50 or 150)
 	bool const slower = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2), faster = state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
 	float const sweat = (float) -state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) / 32767.0f;
@@ -363,6 +386,7 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 		boardInput(p, (int) port, held);
 	}
 	if (p->gv) readGv(p, state);
+	if (p->sys10 && sys10HasBalls(p)) readBalls(p, state);
 	const struct ArcInputList* in = &arcInputs[arcGame.set->inputs];
 	for (int i = in->first; i < in->first + in->count; i++) {
 		const char* tag = arcStrings[arcPorts[i].tag];
