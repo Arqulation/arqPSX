@@ -114,9 +114,18 @@ descriptions, with Arqulators' shared TLCS-900 and H8. What doesn't play there: 
 scrambled), the drum games without their CD-ROM's CHD, in a folder of the set's name beside the zip, `ippo` and `ippo2` past their opening film (the punch pad isn't emulated),
 `nflclsfb`'s trackball, and the medal games, which stop where the cabinet's motors and sensors should answer.
 
-Not emulated on the 573: the unit that links drum and guitar cabinets (the games that insist on it stop at their
-start-up check), the martial arts game's sensors, and
-the gun game's aim.
+The later drum sets need the unit that links cabinets, on the board's serial port. It has a disc of its own (the second
+CHD in MAME's list), and one cabinet with its unit is what's emulated. Where a set's unit disc was never dumped, another
+version's of the same game stands in for it: keep that set's folder beside the zip. The martial arts game's sensors
+(`mrtlbeat`) and the punch pads (`pnchmn`, `fghtmn`) are the shoulder buttons for the top, Y and X for the middle and
+B and A for the bottom; the martial arts game's sides are the D-pad's left and right.
+
+The two dance conversions (`dsfdct`, `dsfdcta`) install in three starts. Answer each question with the menu's left
+button (A) for yes and Start, and Restart when told to turn the power off; the right cartridge goes in by itself.
+`dsfdcta` first asks which game is converted: it's the second one down the list, two presses of A.
+
+What doesn't play on the 573: `gunmania`, whose card's dump fails the game's own checksum, `mamboagga`, which wants a rental
+network, and `ddrja`, never fully dumped. The gun game's aim isn't emulated, and cabinets can't be linked with each other.
 
 Coin is Select, the test switch is R3 and Service is L3; the cabinet's own controls are on the
 D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The left stick works as the D-pad too

@@ -264,6 +264,10 @@ static void cpuState(struct Psx* p, struct SaveState* s) {
 		if (s->data) {
 			memset(s->data + at + offsetof(struct Cpu, icacheGen), 0, sizeof c->icacheGen);
 			memset(s->data + at + offsetof(struct Cpu, icacheChanges), 0, sizeof c->icacheChanges);
+			// (when a multiply or a GTE command was done says nothing once it is, and hangs on where the
+			// recompiler cut its blocks)
+			if (c->muldivDone <= p->cycles) memset(s->data + at + offsetof(struct Cpu, muldivDone), 0, sizeof c->muldivDone);
+			if (c->gteDone <= p->cycles) memset(s->data + at + offsetof(struct Cpu, gteDone), 0, sizeof c->gteDone);
 		}
 		return;
 	}

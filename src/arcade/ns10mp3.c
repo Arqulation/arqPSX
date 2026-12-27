@@ -275,7 +275,9 @@ void ns10Mp3Reset(struct Ns10Mp3* m, int64_t now) {
 }
 void ns10Mp3State(struct Ns10Mp3* m, struct SaveState* s, int64_t now) {
 	stateBytes(s, m->ram, MCU_RAM);
-	stateBytes(s, &m->mcu, sizeof *m - offsetof(struct Ns10Mp3, mcu));
+	// (without the decoder's working memory: pointers are in it, and nothing it needs for the next frame)
+	stateBytes(s, &m->mcu, offsetof(struct Ns10Mp3, decoder.scratch) - offsetof(struct Ns10Mp3, mcu));
+	stateBytes(s, m->input, sizeof *m - offsetof(struct Ns10Mp3, input));
 	if (!s->load || !s->data) return;
 	STATE_BOOLS(&m->runs, &m->busy, &m->streams, &m->fed, &m->clocked, &m->second, &m->stuck);
 	m->bank &= 63;

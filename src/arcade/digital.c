@@ -377,7 +377,9 @@ int digitalOutput(const struct Digital* d, int n) {
 void digitalState(struct Digital* d, struct SaveState* s, int64_t now) {
 	bool const simple = d->simple;
 	stateBytes(s, d->ram, MUSIC_SIZE);
-	stateBytes(s, &d->writeAt, sizeof *d - offsetof(struct Digital, writeAt));
+	// (without the decoder's working memory: pointers are in it, and nothing it needs for the next frame)
+	stateBytes(s, &d->writeAt, offsetof(struct Digital, decoder.scratch) - offsetof(struct Digital, writeAt));
+	stateBytes(s, d->input, sizeof *d - offsetof(struct Digital, input));
 	if (!s->load || !s->data) return;
 	d->simple = simple;
 	STATE_BOOLS(&d->synced, &d->stuck, &d->playing, &d->muted, &d->bus.scl, &d->bus.sda, &d->bus.out);

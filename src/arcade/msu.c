@@ -577,7 +577,9 @@ void msuFree(struct Msu* m) {
 }
 
 void msuState(struct Psx* p, struct Msu* m, struct SaveState* s) {
-	stateBytes(s, &m->line, sizeof *m - offsetof(struct Msu, line));
+	// (without the decoder's working memory: pointers are in it, and nothing it needs for the next frame)
+	stateBytes(s, &m->line, offsetof(struct Msu, decoder.scratch) - offsetof(struct Msu, line));
+	stateBytes(s, m->input, sizeof *m - offsetof(struct Msu, input));
 	if (!s->load || !s->data) return;
 	int64_t const now = p->cycles;
 	lineLoaded(p, &m->line, BYTE_TIME);

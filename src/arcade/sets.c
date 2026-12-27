@@ -162,14 +162,11 @@ static bool findDisc(const struct ArcSet* set, const struct ArcRom* rom, char* p
 	return false;
 }
 
-// The linking box's disc. One that was never dumped is stood in for by that of another version of the same game
-static bool findUnitDisc(const struct ArcSet* set, const struct ArcRom* rom, char* path, size_t size) {
-	if (findDisc(set, rom, path, size)) {
-		return true;
-	}
+// The disc of the box that links cabinets, from another version of the same game: for a set whose own was never dumped
+static bool otherUnitDisc(const struct ArcSet* set, char* path, size_t size) {
 	// (the first version's own parent is the board's BIOS)
 	int const self = (int) (set - arcSets), family = set->parent >= 0 && arcSets[set->parent].parent >= 0 ? set->parent : self;
-	for (int i = 0; !rom->crc && i < arcSetCount; i++) {
+	for (int i = 0; i < arcSetCount; i++) {
 		if (i == self || (i != family && arcSets[i].parent != family)) {
 			continue;
 		}
@@ -177,7 +174,6 @@ static bool findUnitDisc(const struct ArcSet* set, const struct ArcRom* rom, cha
 			const struct ArcRegion* const region = &arcRegions[arcSets[i].firstRegion + r];
 			if (region->count && !strcmp(arcTags[region->tag], "multisession") && arcRoms[region->first].crc
 			 && findDisc(&arcSets[i], &arcRoms[region->first], path, size)) {
-				arcGame.unitStandIn = true;
 				return true;
 			}
 		}
@@ -429,7 +425,7 @@ bool arcGameLoad(const struct ArcSet* set, const char* path, const char* systemF
 			const char* const disc = arcStrings[arcRoms[region->first].name];
 			char found[4096];
 			int const place = discPlace(region);
-			if (!strcmp(arcTags[region->tag], "multisession") && findUnitDisc(set, &arcRoms[region->first], found, sizeof(found))) {
+			if (!strcmp(arcTags[region->tag], "multisession") && findDisc(set, &arcRoms[region->first], found, sizeof(found))) {
 				snprintf(arcGame.unitDisc, sizeof(arcGame.unitDisc), "%s", found);
 			}
 			if (place < 0) {
@@ -448,6 +444,9 @@ bool arcGameLoad(const struct ArcSet* set, const char* path, const char* systemF
 		arcGame.memories++;
 	}
 	(void) extra;
+	if (set->board == ARC_BOARD_SYS573 && !*arcGame.unitDisc) {
+		arcGame.unitStandIn = otherUnitDisc(set, arcGame.unitDisc, sizeof(arcGame.unitDisc));
+	}
 	for (int i = 0; i < ARC_DISCS; i++) {
 		if (*discs[i]) {
 			memcpy(arcGame.discs[arcGame.discCount++], discs[i], sizeof(discs[i]));
