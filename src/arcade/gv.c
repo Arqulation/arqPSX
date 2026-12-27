@@ -501,35 +501,16 @@ void gvState(struct Psx* p, struct SaveState* s) {
 	b->dirty = true, b->dirtyAt = p->cycles;
 }
 
-// What's kept of either: a line that says whose it is, and the bytes
-static bool keep(const char* path, const char* magic, const void* data, size_t size) {
-	char head[32] = "", beside[4096];
-	snprintf(head, sizeof head, "%s %s", magic, arcGame.set->name);
-	FILE* f = arcFileBegin(path, beside, sizeof beside);
-	return f && arcFileFinish(f, fwrite(head, sizeof head, 1, f) == 1 && fwrite(data, size, 1, f) == 1, beside, path);
-}
-static bool bring(const char* path, const char* magic, void* data, size_t size) {
-	char head[32] = "", want[32] = "";
-	snprintf(want, sizeof want, "%s %s", magic, arcGame.set->name);
-	FILE* f = arqFopen(path, "rb");
-	uint8_t* const read = f ? malloc(size) : NULL;
-	bool const good = read && fread(head, sizeof head, 1, f) == 1 && !memcmp(head, want, sizeof head) && fread(read, size, 1, f) == 1;
-	if (good) memcpy(data, read, size);
-	free(read);
-	if (f) fclose(f);
-	return good;
-}
-
 int64_t gvSettingsDirty(const struct Psx* p) {
 	return p->gv->dirty ? p->cycles - p->gv->dirtyAt + 1 : 0;
 }
 bool gvSaveSettings(struct Psx* p, const char* path) {
-	if (!keep(path, "GVEEPROM", p->gv->eeprom.data, sizeof p->gv->eeprom.data)) return false;
+	if (!arcKeep(path, "GVEEPROM", p->gv->eeprom.data, sizeof p->gv->eeprom.data)) return false;
 	p->gv->dirty = false;
 	return true;
 }
 bool gvLoadSettings(struct Psx* p, const char* path) {
-	if (!bring(path, "GVEEPROM", p->gv->eeprom.data, sizeof p->gv->eeprom.data)) return false;
+	if (!arcBring(path, "GVEEPROM", p->gv->eeprom.data, sizeof p->gv->eeprom.data)) return false;
 	p->gv->dirty = false;
 	return true;
 }
@@ -537,12 +518,12 @@ int64_t gvFlashDirty(const struct Psx* p) {
 	return p->gv->flashDirty ? p->cycles - p->gv->flashAt + 1 : 0;
 }
 bool gvSaveFlash(struct Psx* p, const char* path) {
-	if (!p->gv->size || !keep(path, "GVFLASH", p->gv->memory, p->gv->size)) return false;
+	if (!p->gv->size || !arcKeep(path, "GVFLASH", p->gv->memory, p->gv->size)) return false;
 	p->gv->flashDirty = false;
 	return true;
 }
 bool gvLoadFlash(struct Psx* p, const char* path) {
-	if (!p->gv->size || !bring(path, "GVFLASH", p->gv->memory, p->gv->size)) return false;
+	if (!p->gv->size || !arcBring(path, "GVFLASH", p->gv->memory, p->gv->size)) return false;
 	p->gv->flashDirty = false;
 	return true;
 }

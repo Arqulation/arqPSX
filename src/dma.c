@@ -8,6 +8,7 @@
 #include "arcade/namcos12.h"
 #include "arcade/sys573.h"
 #include "arcade/gv.h"
+#include "arcade/namcos10.h"
 #include "arcade/twinkle.h"
 #include "arcade/zn.h"
 
@@ -55,7 +56,7 @@ static uint32_t deviceRead(struct Psx* p, int channel) {
 	case GPU: return gpuRead(p, 0x1F801810);
 	case CDROM: return cdromDmaRead(p);
 	case SPU: return spuDmaRead(p);
-	case PIO: if (p->sys12) return sys12DmaWord(p); break;
+	case PIO: if (p->sys12) return sys12DmaWord(p); if (p->sys10) return sys10DmaWord(p); break;
 	}
 	return 0xFFFFFFFF;
 }
@@ -155,13 +156,13 @@ static void run(struct Psx* p, int channel) {
 		d->listNext = address;
 		gpuListPump(p);
 		return;
-	} else if (channel == PIO && ((p->sys573 && !toDevice) || p->twinkle || p->gv)) {
+	} else if (channel == PIO && ((p->sys573 && !toDevice) || p->twinkle || p->gv || (p->sys10 && !toDevice && sys10DmaFromDrive(p)))) {
 		// (an arcade board's CD-ROM drive: the words go as it has them)
 		uint32_t size = d->bcr[PIO] & 0xFFFF, blocks = sync ? d->bcr[PIO] >> 16 : 1;
 		d->remaining[PIO] = (size ? size : 0x10000) * (blocks ? blocks : 0x10000);
 		d->cursor[PIO] = address;
 		if (sync) d->bcr[PIO] &= 0xFFFF;
-		if (p->gv) gvDmaPump(p); else if (p->twinkle) twinkleDmaPump(p); else sys573DmaPump(p);
+		if (p->gv) gvDmaPump(p); else if (p->sys10) sys10DmaPump(p); else if (p->twinkle) twinkleDmaPump(p); else sys573DmaPump(p);
 		return;
 	} else if ((channel == MDEC_IN || channel == MDEC_OUT) && sync == 1) {
 		uint32_t size = d->bcr[channel] & 0xFFFF, blocks = d->bcr[channel] >> 16;
@@ -184,9 +185,9 @@ static void run(struct Psx* p, int channel) {
 			d->bcr[channel] &= 0xFFFF;
 		}
 		uint32_t const asked = count;
-		if (channel == PIO && p->sys12 && !toDevice) {
+		if (channel == PIO && (p->sys12 || p->sys10) && !toDevice) {
 			// Some games ask for more than the ROM has or than the RAM's end leaves room for; the rest goes nowhere
-			uint32_t const at = address & 0x7FFFFC, room = at <= p->ramMask ? (p->ramMask + 1 - at) / 4 : 0, has = sys12DmaWords(p);
+			uint32_t const at = address & 0x7FFFFC, room = at <= p->ramMask ? (p->ramMask + 1 - at) / 4 : 0, has = p->sys12 ? sys12DmaWords(p) : count;
 			if (count > room) count = room;
 			if (count > has) count = has;
 		}
@@ -227,8 +228,8 @@ static void run(struct Psx* p, int channel) {
 	if (channel == OTC) {
 		clocks = words;
 	}
-	if (channel == PIO && p->sys12) {
-		// System 12's ROMs give their words as they're ready, and the CPU goes on: some games only turn the interrupt
+	if (channel == PIO && (p->sys12 || p->sys10)) {
+		// System 12's ROMs and System 10's give their words as they're ready, and the CPU goes on: some games only turn the interrupt
 		// for its end on once it runs. (Eight cycles a word, over a bus of 16 bits; it hasn't been measured.)
 		d->doneAt[channel] = p->cycles + (int64_t) words * 8;
 		psxSchedule(p, d->doneAt[channel]);
@@ -358,7 +359,7 @@ static void maybeStart(struct Psx* p, int channel) {
 	}
 	// Sync mode 0 starts on the trigger, or for the GPU on its DMA request (ps1-tests dma/chopping), as for System 12's
 	// ROMs, which always ask
-	if ((chcr >> 9 & 3) == 0 && !(chcr & 0x10000000) && !(channel == GPU && p->gpu.dmaControl) && !(channel == PIO && p->sys12)) {
+	if ((chcr >> 9 & 3) == 0 && !(chcr & 0x10000000) && !(channel == GPU && p->gpu.dmaControl) && !(channel == PIO && (p->sys12 || p->sys10))) {
 		return;
 	}
 	run(p, channel);
@@ -421,7 +422,7 @@ void dmaWrite(struct Psx* p, uint32_t address, uint32_t value) {
 		d->doneAt[GPU] = 0;
 		finish(p, GPU);
 	}
-	if (channel == PIO && p->sys12 && d->doneAt[PIO] > p->cycles) {
+	if (channel == PIO && (p->sys12 || p->sys10) && d->doneAt[PIO] > p->cycles && !d->remaining[PIO]) {
 		// (and for System 12's ROMs, which a loader gives one transfer after another without asking if the last is done)
 		p->cycles = d->doneAt[PIO];
 		d->doneAt[PIO] = 0;

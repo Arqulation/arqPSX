@@ -92,7 +92,7 @@ void psxRam8(struct Psx* p, bool on) {
 void psxBoardRom(struct Psx* p, const uint8_t* data, size_t size) {
 	for (size_t i = 0; i < BOARD_ROM_SIZE; i += size) memcpy(p->boardRom + i, data, size < BOARD_ROM_SIZE - i ? size : BOARD_ROM_SIZE - i);
 	p->rom = p->boardRom;
-	p->romSize = BOARD_ROM_SIZE;
+	p->romSize = p->boardTop ? BOARD_ROM_SIZE / 2 : BOARD_ROM_SIZE;
 	jitRom(p);
 }
 
@@ -131,14 +131,14 @@ bool psxLoadBios(struct Psx* p, const char* path) {
 	return n == BIOS_SIZE;
 }
 
-void psxReset(struct Psx* p) {
+static void reset(struct Psx* p, bool keepsRam) {
 	// Only our replacement ROM uses this marker. Select its browser/intro region
 	// after the disc has established PAL/NTSC, preserving external BIOS bytes.
 	if (!memcmp(p->bios + 0x108, "arqPSX open BIOS", 16)) p->bios[0x7ff50] = p->pal ? 'E' : 'A';
 	cpuReset(p);
 	jitFlush(p);
 	GTE_Power();
-	memset(p->ram, 0, sizeof p->ram);
+	if (!keepsRam) memset(p->ram, 0, sizeof p->ram);
 	memset(p->scratch, 0, sizeof p->scratch);
 	memset(p->memControl, 0, sizeof p->memControl);
 	p->ramSize = 0;
@@ -159,6 +159,9 @@ void psxReset(struct Psx* p) {
 	p->sio.dsrAt = p->sio.dsrUntil = 0;
 	sioPowerPads(p);
 	p->nextEvent = p->cycles;
+}
+void psxReset(struct Psx* p) {
+	reset(p, false);
 }
 
 void psxSchedule(struct Psx* p, int64_t at) {
@@ -200,7 +203,7 @@ void psxEvents(struct Psx* p) {
 }
 
 void psxRunFrame(struct Psx* p) {
-	if (p->board && boardExpired(p)) psxReset(p);
+	if (p->board && boardExpired(p)) reset(p, p->sys10);  // (System 10's games leave word there for after it)
 	cheatApply(p);
 	jitClaimFaults(p);
 	p->gpu.frameDone = false;

@@ -23,7 +23,7 @@ MAME = "0.289"
 DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
            ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"]),
            ("TWINKLE", ["src/mame/konami/twinkle.cpp"]), ("ZN", ["src/mame/sony/taitogn.cpp"]),
-           ("KONAMIGV", ["src/mame/konami/konamigv.cpp"])]
+           ("KONAMIGV", ["src/mame/konami/konamigv.cpp"]), ("NAMCOS10", ["src/mame/namco/namcos10.cpp"])]
 
 # Lists of inputs that several drivers share.
 SHARED_INPUTS = ["src/mame/shared/mahjong.cpp"]
@@ -274,7 +274,7 @@ def ports_of(name, blocks, macros, constants):
 		elif macro == "PORT_CONDITION":
 			target["when"] = (text_of(args[0]), number(args[1], constants), args[2], number(args[3], constants))
 		elif macro not in ("PORT_8WAY", "PORT_4WAY", "PORT_DIPLOCATION", "PORT_SENSITIVITY", "PORT_KEYDELTA", "PORT_CENTERDELTA",
-				"PORT_CODE_DEC", "PORT_CODE_INC", "PORT_WRITE_LINE_DEVICE_MEMBER", "PORT_READ_LINE_DEVICE_MEMBER", "PORT_REMAP_TABLE",
+				"PORT_CHANGED_MEMBER", "PORT_IMPULSE", "PORT_CODE_DEC", "PORT_CODE_INC", "PORT_WRITE_LINE_DEVICE_MEMBER", "PORT_READ_LINE_DEVICE_MEMBER", "PORT_REMAP_TABLE",
 				"PORT_WRAPS", "PORT_REVERSE", "DEF_STR", "FUNC", "PORT_16WAY", "PORT_WRITE_LINE_MEMBER", "PORT_READ_LINE_MEMBER",
 				"PORT_CUSTOM_MEMBER", "PORT_CROSSHAIR", "PORT_MINMAX", "PORT_CODE"):
 			sys.exit("mksets: a port macro it doesn't know: " + macro)

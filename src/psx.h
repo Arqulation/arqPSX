@@ -289,10 +289,12 @@ struct Psx {
 	struct Zn* zn;
 	struct Twinkle* twinkle;
 	struct Gv* gv;
+	struct Sys10* sys10;
 	// A ROM of the board's besides, which its programs run from: its physical address, and its bytes (0: none)
 	const uint8_t* boardCode;
 	uint32_t boardCodeAt, boardCodeSize;
 	bool boardHigh;  // the arcade board has 1FA00000 to 1FBFFFFF too
+	bool boardTop;   // and 1FE00000 to 1FFFFFFF, above its program
 	uint8_t boardLanes;  // which bytes of its 16 bits an arcade board's read is for
 	uint32_t frames;
 	int64_t frameStart;  // the cycle the current frame began
@@ -431,7 +433,7 @@ static inline const uint8_t* psxCode(const struct Psx* p, uint32_t physical) {
 	if (physical - p->boardCodeAt < p->boardCodeSize) return p->boardCode + (physical - p->boardCodeAt);
 	return NULL;
 }
-// A board's program ROM in the BIOS's place, repeated until it fills BOARD_ROM_SIZE
+// A board's program ROM in the BIOS's place, repeated until it fills BOARD_ROM_SIZE (with boardTop set, only its first half is seen)
 void psxBoardRom(struct Psx* p, const uint8_t* data, size_t size);
 bool jitRun(struct Psx* p, int64_t until);
 void jitInvalidate(struct Psx* p, uint32_t offset);

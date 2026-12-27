@@ -123,6 +123,11 @@ static const struct { unsigned id; uint32_t bit; } others[] = {
 	{ RETRO_DEVICE_ID_JOYPAD_Y, SYS573_LEFT2 }, { RETRO_DEVICE_ID_JOYPAD_A, SYS573_RIGHT2 },
 };
 
+// Which stick one of System 10's cabinet sticks is on: each player has two, with an input for each way they go
+static unsigned rightStick(const char* tag) {
+	return !strncmp(tag, "EXIO_ANALOG", 11) && ((tag[11] - '1') & 2) ? RETRO_DEVICE_INDEX_ANALOG_RIGHT : RETRO_DEVICE_INDEX_ANALOG_LEFT;
+}
+
 static bool isAnalog(int kind) {
 	return kind == ARC_FIELD_PADDLE || kind == ARC_FIELD_PEDAL || kind == ARC_FIELD_BRAKE || kind == ARC_FIELD_TRIGGER || kind == ARC_FIELD_STICK_X || kind == ARC_FIELD_STICK_Y;
 }
@@ -204,8 +209,8 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			case ARC_FIELD_PEDAL: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Pedal"; break;
 			case ARC_FIELD_TRIGGER: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Accelerator"; break;
 			case ARC_FIELD_BRAKE: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_L2; name = "Brake Pedal"; break;
-			case ARC_FIELD_STICK_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Rod X"; break;
-			case ARC_FIELD_STICK_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Rod Y"; break;
+			case ARC_FIELD_STICK_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Rod X"; index = rightStick(arcStrings[arcPorts[i].tag]); break;
+			case ARC_FIELD_STICK_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Rod Y"; index = rightStick(arcStrings[arcPorts[i].tag]); break;
 			case ARC_FIELD_MOUSE_Y: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_RIGHT; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Reel"; break;
 			case ARC_FIELD_GUN_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Aim X"; break;
 			case ARC_FIELD_GUN_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Aim Y"; break;
@@ -356,6 +361,12 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 					knobWas[port][way] = on;
 				}
 				sys573Knob(p, (int) port, knobs[port]);
+			} else if (p->sys10 && !strncmp(tag, "EXIO_ANALOG", 11) && (f->kind == ARC_FIELD_STICK_X || f->kind == ARC_FIELD_STICK_Y)) {
+				int const n = tag[11] - '0';
+				float v = (float) state(port, RETRO_DEVICE_ANALOG, rightStick(tag), f->kind == ARC_FIELD_STICK_Y ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X) / 32767.0f;
+				if (v > -0.08f && v < 0.08f) v = 0;
+				if ((n & 3) == 2 || (n & 3) == 3) v = -v;  // (the right sticks are in the cabinet the other way around)
+				boardAnalog(p, n, (uint16_t) ((v < -1 ? 0 : v + 1) * 511.5f));
 			} else if (isAnalog(f->kind) && (!strncasecmp(tag, "analog", 6) || !strncmp(tag, "ADC", 3) || !strncmp(tag, "HANDLE", 6))) {
 				float v;
 				int low, high;

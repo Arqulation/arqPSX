@@ -33,6 +33,7 @@ static void erase(struct Flash* c, uint32_t a, int64_t now, bool exact) {
 	a &= c->size - 1;
 	uint32_t first = a & ~0xFFFFu, size = 0x10000;
 	int64_t time = SECOND;
+	if (c->large) first = a & ~0x1FFFFu, size = 0x20000;
 	if (c->boot) {
 		if (a < 0x4000) first = 0, size = 0x4000;
 		else if (a < 0x8000) first = a & 0x6000, size = 0x2000;
@@ -43,6 +44,10 @@ static void erase(struct Flash* c, uint32_t a, int64_t now, bool exact) {
 	memset(c->data + first, 0xFF, size);
 	c->readyAt = now + (exact ? time : time / 50);
 	c->mode = STATUS;
+}
+
+bool flashWrites(const struct Flash* c) {
+	return c->mode == PROGRAMS || c->mode == ERASES;
 }
 
 bool flashWrite(struct Flash* c, int64_t now, uint32_t a, uint16_t v, bool exact) {
