@@ -3,12 +3,15 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later AND BSD-3-Clause
  * From MAME (src/mame/namco/namcos10.cpp, ns10crypt.cpp), BSD-3-Clause: see arqulators/LICENSES/BSD-3-Clause-MAME.txt.
+ * The keys that MAME doesn't have (see OWN in the script) are arqPSX's own.
  * Written by tools/mkns10.py: don't edit it. */
 
 static uint16_t chocovdrBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 9) & (odd(0x0000000010065810ULL & c) ^ odd(0x0000000021005810ULL & p)) & 1) << 10; }
 static uint16_t gahahaBits(uint64_t c, uint64_t p) { (void) c; (void) p; return 0; }
 static uint16_t gahaha2Bits(uint64_t c, uint64_t p) { uint64_t m = c^p; return (1 & ((m >> 26) ^ (m >> 37)) & (m >> 46)) * 0x8860; }
 static uint16_t gamsharaBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 7) & (m >> 13) & 1) << 2; }
+static uint16_t gegemdbBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 3) & (odd(c & 0xB048A913) ^ odd(p & 0x240CA913)) & 1) << 9; }
+static uint64_t gegemdbStart(int iv) { static const uint64_t values[16] = { 0x2CF001F, 0x2CF0087, 0x24100CE, 0xC7005E, 0xE0055, 0x2410056, 0x80001C, 0xE00CD, 0x49008F, 0x800084, 0x490017, 0x288005D, 0xC700C6, 0x28800C5, 0x206008C, 0x2060014 }; return values[iv]; }
 static uint16_t gjspaceBits(uint64_t c, uint64_t p) { (void) c; (void) p; return 0; }
 static uint16_t keroroBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m>>4) & ((m>>24) ^ (m>>26)) & 1) << 6; }
 static uint64_t keroroStart(int iv) { static const uint64_t values[16] = { 0x0000, 0x0602, 0x0302, 0x0101, 0x0203, 0x0802, 0x0603, 0x0303, 0x0001, 0x0803, 0x0501, 0x0500, 0x0202, 0x0100, 0x0401, 0x0400, }; return values[iv]; }
@@ -24,6 +27,7 @@ static uint16_t panikuruBits(uint64_t c, uint64_t p) { return (1 & ((odd(0x00000
 static uint64_t panikuruStart(int iv) { static const uint64_t values[16] = { 0x0000, 0x020e, 0x0412, 0x0411, 0x0204, 0x001b, 0x0009, 0x0207, 0x2040, 0x2440, 0x0012, 0x0001, 0x0614, 0x000a, 0x0214, 0x041b, }; return values[iv]; }
 static uint16_t puzzballBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return (1 & (m>>29) & (odd(c & 0x180882002000ULL) ^ odd(p & 0x80ac0002000ULL))) << 4; }
 static uint16_t sekaikhBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 0) & (m >> 3) & 1) << 10; }
+static uint16_t slotoujiBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 8) & (m >> 10) & 1) << 4; }
 static uint16_t startrgnBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return ((m >> 12) & (m >> 14) & 1) << 4; }
 static uint16_t sugoroticBits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return (1 & (m >> 25) & (m >> 22)) * 0xa00; }
 static uint16_t taiko2Bits(uint64_t c, uint64_t p) { uint64_t m = c ^ p; return (1 & (m >> 25) & (m >> 31)) << 4; }
@@ -63,10 +67,10 @@ static const struct Key keys[] = {
 		{ 0x28, 0xCAE83F389FD9, 0x1000, 0x42823402, 0xCAE8736A0592, 0xCAE8736A8596, 0x8B4095B9, 0x2100, 0x4018228, 0x42, 0x818, 0x4010, 0x8B4099F1, 0x44BCE08, 0xC1, 0x42823002 },
 		{ 0x28, 0x904C2048DD9, 0x8000, 0x54021002, 0x904E0078592, 0x904E00785B2, 0x440097F9, 0x2104, 0x29018308, 0x42, 0x850, 0x4012, 0x4400D1F1, 0x6001CE08, 0xC8, 0x54023002 },
 	},
-	{ "ns10_gegemdb", KEY_PLAIN, 2, true, NS10_MGEXIO, 0x0, NULL, NULL,
+	{ "ns10_gegemdb", KEY_FORMULA, 2, true, NS10_MGEXIO, 0x2D46, gegemdbBits, gegemdbStart,
 		{ 13, 15, 12, 14, 9, 8, 11, 10, 4, 5, 7, 6, 1, 3, 0, 2 },
-		{ 0x0 },
-		{ 0x0 },
+		{ 0x2BB6BA0191CE, 0x282AA6AB91FE, 0x54C018C28930, 0x68180A917D1F, 0x3773F2B38411, 0x377334448980, 0x201DDFB80006, 0xB51C3CEFFC11, 0x7F7658ECFD13, 0x92373F1B880B, 0x282A27587C4C, 0xC6F70D918000, 0x7CEA9942A8EE, 0x282AF26B68E0, 0x5BC1F46667B1, 0x9A00BDD91A20 },
+		{ 0xF44C6E6791FE, 0x7C4491FC91FE, 0x87DC8FBA8931, 0x7420964C7D7F, 0xEB3307039C11, 0xEB331E448A80, 0xEC83E9B90000, 0xF1746F5E9C11, 0x73900B66FD13, 0x9E9BB37B8808, 0x7C4403B37DCC, 0x194716910000, 0xFB9871A968EE, 0x7C44162068EC, 0x947784DC61B1, 0xE5CFF991620 },
 	},
 	{ "ns10_gjspace", KEY_FORMULA, 4, false, NS10_NO_IO, 0x2E7F, gjspaceBits, NULL,
 		{ 8, 10, 6, 5, 7, 14, 4, 15, 13, 9, 1, 0, 2, 11, 12, 3 },
@@ -138,10 +142,10 @@ static const struct Key keys[] = {
 		{ 0x510, 0x4000, 0x406, 0x400, 0xC0410890, 0x41610800, 0x2008, 0x2051A000, 0x8800020, 0x8800014, 0x800, 0x4001, 0x41610884, 0x42308018, 0x888, 0x70014820 },
 		{ 0x100, 0x5040, 0x402, 0x608, 0x84020892, 0x1418A00, 0x8, 0xD0A400, 0x801020, 0x800004, 0x20, 0x1, 0x1410806, 0x42C8019, 0x880, 0xB0010920 },
 	},
-	{ "ns10_slotouji", KEY_PLAIN, 2, false, NS10_MGEXIO, 0x0, NULL, NULL,
+	{ "ns10_slotouji", KEY_FORMULA, 2, false, NS10_MGEXIO, 0x3583, slotoujiBits, NULL,
 		{ 14, 13, 12, 15, 10, 11, 8, 9, 6, 5, 4, 7, 1, 0, 2, 3 },
-		{ 0x0 },
-		{ 0x0 },
+		{ 0x313A3C8BA980, 0xE7DD72E55160, 0xE7DD7C792969, 0xAAA010859080, 0x884D17CF1420, 0xAB4CFB66500A, 0x9DB80FBCD121, 0xE7DD72E5F1A1, 0x5992B93B4879, 0xA0C12B3F6004, 0xFE9D19B491C1, 0x5E5C3367B4A1, 0x205, 0xAB4C5BA75050, 0x4C91871F5003, 0x12CD14B9E861 },
+		{ 0x98E181D1A9A0, 0xE14879105161, 0xE14878C02961, 0x2829780180A0, 0x28C851C11C30, 0xA849F8615008, 0x19E800C0D1A0, 0xE1487910D1A1, 0x508EA8B04869, 0x80C028716000, 0xF90E3100D1C1, 0x79CE9911B0A9, 0x1, 0xA84978A15010, 0x490180A15101, 0x30CF9970E061 },
 	},
 	{ "ns10_startrgn", KEY_FORMULA, 2, false, NS10_NO_IO, 0x8C46, startrgnBits, NULL,
 		{ 14, 13, 12, 15, 9, 11, 8, 10, 4, 5, 6, 7, 0, 3, 2, 1 },
