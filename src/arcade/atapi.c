@@ -15,6 +15,7 @@
 enum { ERR = 1, DRQ = 8, SEEK_DONE = 0x10, READY = 0x40, BUSY = 0x80 };
 enum { REASON_COMMAND = 1, REASON_IN = 2 };
 enum { TIME_COMMAND = 4000, TIME_SECTOR = 28224, TIME_SEEK = 200000 };
+enum { KEEPS = 100 };  // sectors in the cache of a drive that has one
 enum { NEXT_NONE, NEXT_PACKET, NEXT_EXECUTE, NEXT_DATA, NEXT_DONE };
 enum { AUDIO_PLAYING = 0x11, AUDIO_PAUSED = 0x12, AUDIO_ENDED = 0x13, AUDIO_NONE = 0x15 };
 
@@ -70,6 +71,8 @@ void atapiInit(struct Atapi* d, struct Disc* disc) {
 	memset(d, 0, sizeof *d);
 	memcpy(d->firmware + NAME_AT, "MATSHITACD-ROM CR-589   GS0N", NAME_SIZE);  // (what the board's drives call themselves)
 	d->disc = disc;
+	d->sectorTime = TIME_SECTOR;
+	d->unit = 2048;
 	d->audioHeld = -1;
 	if (disc) discToc(disc, &d->toc);
 	atapiReset(d);
@@ -87,7 +90,7 @@ void atapiDisc(struct Atapi* d, struct Disc* disc) {
 	d->playing = d->paused = false;
 	d->audioStatus = AUDIO_NONE;
 	d->swapped = disc;
-	if (d->packet[0] == 0x28 || d->packet[0] == 0xA8) d->left = 0;  // (a read under way ends)
+	if (d->packet[0] == 0x28 || d->packet[0] == 0xA8 || d->packet[0] == 0xBE) d->left = 0;  // (a read under way ends)
 }
 
 static void later(struct Atapi* d, int64_t now, int next, int64_t time) {
@@ -230,6 +233,44 @@ static uint32_t describe(struct Atapi* d, uint32_t header, uint32_t n) {
 	return n + 8;
 }
 
+// The parts of a raw sector that a READ CD asks for: how much that is, and into `to` unless it's NULL
+static uint32_t sectorParts(const uint8_t* raw, unsigned flags, uint8_t* to) {
+	bool const two = raw[15] == 2, form2 = two && raw[18] & 0x20;
+	struct { bool wanted; unsigned at, size; } const parts[5] = {
+		{ flags & 0x80, 0, 12 }, { flags & 0x20, 12, 4 }, { flags & 0x40, 16, two ? 8 : 0 },
+		{ flags & 0x10, two ? 24 : 16, form2 ? 2328 : 2048 }, { flags & 0x08, two ? 2072 : 2064, form2 ? 0 : two ? 280 : 288 } };
+	uint32_t n = 0;
+	for (int i = 0; i < 5; i++) {
+		if (!parts[i].wanted) continue;
+		if (to) memcpy(to + n, raw + parts[i].at, parts[i].size);
+		n += parts[i].size;
+	}
+	return n;
+}
+// How much of each sector the read in the packet gives. (A READ CD goes by its first.)
+static uint32_t unitOf(struct Atapi* d) {
+	if (d->packet[0] != 0xBE) return 2048;
+	uint8_t raw[2352 + 96];
+	if (!d->disc || !isData(d, trackAt(d, (int32_t) get32(d->packet + 2)))) return 2352;
+	discReadRaw(d->disc, (int32_t) get32(d->packet + 2), raw);
+	return sectorParts(raw, d->packet[9], NULL);
+}
+
+static uint32_t burst(const struct Atapi* d);
+
+// Whether a read can start at a sector without a seek
+static bool at(struct Atapi* d, int32_t lba) {
+	if (!d->caches) return lba == d->lba;
+	if (lba >= d->keptFrom && lba <= d->keptTo) return true;
+	d->keptFrom = d->keptTo = lba;
+	return false;
+}
+// How long the next part of a read takes
+static int64_t readTime(const struct Atapi* d) {
+	if (d->caches && d->lba < d->keptTo) return TIME_COMMAND;
+	return (int64_t) (burst(d) + d->unit - 1) / d->unit * d->sectorTime;
+}
+
 // Runs the packet: false when it fails, with the sense set. Its reply's size goes in d->left.
 static bool execute(struct Atapi* d, int64_t* time) {
 	const uint8_t* c = d->packet;
@@ -296,10 +337,23 @@ static bool execute(struct Atapi* d, int64_t* time) {
 		if (from >= (uint32_t) end || count > (uint32_t) end - from) return fail(d, 5, 0x21);
 		d->playing = false;
 		d->audioStatus = AUDIO_NONE;
-		if ((int32_t) from != d->lba) *time += TIME_SEEK;
+		if (!at(d, (int32_t) from)) *time += TIME_SEEK;
 		d->lba = (int32_t) from;
+		d->unit = 2048;
 		d->left = count * 2048;
 		d->in = true;
+		return true;
+	}
+	case 0xBE: {  // READ CD
+		uint32_t const from = get32(c + 2), count = get24(c + 6);
+		if (from >= (uint32_t) end || count > (uint32_t) end - from) return fail(d, 5, 0x21);
+		if (c[10] & 7) return fail(d, 5, 0x24);  // (sub-channels)
+		d->playing = false;
+		d->audioStatus = AUDIO_NONE;
+		if (!at(d, (int32_t) from)) *time += TIME_SEEK;
+		d->lba = (int32_t) from;
+		d->unit = unitOf(d);
+		d->left = count * d->unit;
 		return true;
 	}
 	case 0x2B:  // SEEK
@@ -354,7 +408,7 @@ static bool execute(struct Atapi* d, int64_t* time) {
 }
 
 static bool isRead(const struct Atapi* d) {
-	return d->packet[0] == 0x28 || d->packet[0] == 0xA8;
+	return d->packet[0] == 0x28 || d->packet[0] == 0xA8 || d->packet[0] == 0xBE;
 }
 
 static void done(struct Atapi* d, bool good) {
@@ -370,7 +424,7 @@ static void done(struct Atapi* d, bool good) {
 static uint32_t burst(const struct Atapi* d) {
 	uint32_t limit = d->bytes && d->bytes != 0xFFFF ? d->bytes : 0xFFFE;
 	if (limit >= d->left) return d->left;
-	if (isRead(d) && limit >= 2048) return limit & ~2047u;
+	if (isRead(d) && limit >= d->unit) return limit - limit % d->unit;
 	return limit & ~1u;
 }
 
@@ -380,13 +434,24 @@ static void deliver(struct Atapi* d, uint32_t n) {
 		// (a burst smaller than a sector goes on where the last left it)
 		for (uint32_t i = 0; i < n;) {
 			uint8_t raw[2352 + 96];
-			uint32_t const from = d->replyAt & 2047, part = n - i < 2048 - from ? n - i : 2048 - from;
+			uint32_t const from = d->replyAt % d->unit, part = n - i < d->unit - from ? n - i : d->unit - from;
 			if (d->disc) discReadRaw(d->disc, d->lba, raw);
 			else memset(raw, 0, sizeof raw);
-			memcpy(d->buffer + i, raw + (raw[15] == 2 ? 24 : 16) + from, part);
+			if (d->unit == 2048) {
+				memcpy(d->buffer + i, raw + (raw[15] == 2 ? 24 : 16) + from, part);
+			} else {
+				uint8_t given[2352] = { 0 };
+				if (d->unit == 2352) memcpy(given, raw, sizeof given);
+				else sectorParts(raw, d->packet[9], given);
+				memcpy(d->buffer + i, given + from, part);
+			}
 			i += part;
 			d->replyAt += part;
-			if (!(d->replyAt & 2047)) d->lba++;
+			if (d->replyAt % d->unit == 0) {
+				d->lba++;
+				if (d->caches && d->lba > d->keptTo) d->keptTo = d->lba;
+				if (d->keptTo - d->keptFrom > KEEPS) d->keptFrom = d->keptTo - KEEPS;
+			}
 		}
 	} else {
 		memcpy(d->buffer, (d->packet[0] == 0x3C ? d->firmware : d->reply) + d->replyAt, n);
@@ -431,7 +496,7 @@ bool atapiExecute(struct Atapi* d, const uint8_t* packet, int size, int64_t* see
 	return execute(d, seek);
 }
 uint32_t atapiPart(struct Atapi* d) {
-	uint32_t const most = isRead(d) ? 2048 : sizeof d->buffer, n = d->left < most ? d->left : most;
+	uint32_t const most = isRead(d) ? d->unit : sizeof d->buffer, n = d->left < most ? d->left : most;
 	if (d->in) deliver(d, n);
 	return n;
 }
@@ -459,7 +524,7 @@ void atapiRun(struct Atapi* d, int64_t now) {
 		d->in = true;
 		if (!execute(d, &time)) done(d, false);
 		else if (!d->left) done(d, true);
-		else if (isRead(d)) later(d, now, NEXT_DATA, time + (int64_t) (burst(d) + 2047) / 2048 * TIME_SECTOR);
+		else if (isRead(d)) later(d, now, NEXT_DATA, time + readTime(d));
 		else data(d);
 		if (d->log) {
 			fprintf(stderr, "atapi packet");
@@ -496,7 +561,7 @@ static void emptied(struct Atapi* d, int64_t now) {
 		modeSelected(d);
 		later(d, now, NEXT_DONE, TIME_COMMAND);
 	} else if (d->left) {
-		later(d, now, NEXT_DATA, isRead(d) ? (int64_t) (burst(d) + 2047) / 2048 * TIME_SECTOR : TIME_COMMAND);
+		later(d, now, NEXT_DATA, isRead(d) ? readTime(d) : TIME_COMMAND);
 	} else {
 		later(d, now, NEXT_DONE, TIME_COMMAND);
 	}
@@ -511,7 +576,7 @@ static void identify(struct Atapi* d) {
 	memset(d->buffer, 0, 512);
 	d->buffer[0] = 0x80;  // removable, 12 byte packets
 	d->buffer[1] = 0x85;  // a CD-ROM drive
-	for (int i = 0; i < 40; i++) d->buffer[54 + (i ^ 1)] = (uint8_t) model[i];
+	for (int i = 0; i < 40; i++) d->buffer[54 + (i ^ 1)] = (uint8_t) (d->model ? d->model : model)[i];
 	for (int i = 0; i < 8; i++) d->buffer[46 + (i ^ 1)] = (uint8_t) firmware[i];
 	d->buffer[99] = 0x0F;  // LBA, DMA, and IORDY, which can be turned off (the dance games ask for that)
 	d->at = 0;
@@ -634,6 +699,9 @@ void atapiState(struct Atapi* d, struct SaveState* s, int64_t now) {
 	if (d->size > sizeof d->buffer) d->size = sizeof d->buffer;
 	if (d->at + 2 > sizeof d->buffer) d->at = 0;
 	int32_t const end = (int32_t) d->toc.tracks[100].lba;
+	d->unit = 2048;
+	if (isRead(d) && d->disc && get32(d->packet + 2) < (uint32_t) end) d->unit = unitOf(d);
+	if (!d->unit) d->unit = 2048;
 	// (a command's reply other than sectors is within its buffer, and what it sends within its page's)
 	if (d->packet[0] == 0x3C || d->packet[0] == 0x3B) {
 		uint32_t const size = sizeof d->firmware + (d->packet[0] == 0x3B ? FIRMWARE_HEADER : 0);
@@ -641,7 +709,7 @@ void atapiState(struct Atapi* d, struct SaveState* s, int64_t now) {
 	} else if (!isRead(d) || !d->disc) {
 		if (d->left > sizeof d->modeSelect && !d->in) d->left = 0;
 		if (d->replyAt > sizeof d->reply || d->left > sizeof d->reply - d->replyAt) d->replyAt = d->left = 0;
-	} else if (d->lba < 0 || d->lba > end || d->left / 2048 > (uint32_t) (end - d->lba)) {
+	} else if (d->lba < 0 || d->lba > end || d->left / d->unit > (uint32_t) (end - d->lba)) {
 		d->lba = 0;
 		d->left = d->replyAt = 0;
 	}

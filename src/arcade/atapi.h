@@ -13,6 +13,11 @@ struct Atapi {
 	struct Toc toc;
 	bool scsi;          // it's on a SCSI bus
 	bool log;           // its commands, to stderr
+	const char* model;  // what IDENTIFY calls it, 40 characters; NULL: the 573's
+	bool caches;        // it answers from what it has just read: some programs wait until it does
+	int64_t sectorTime; // the CPU's cycles a sector takes
+	int32_t keptFrom, keptTo;  // the sectors it still has (a board whose drive caches keeps them in its own state)
+	uint32_t unit;      // how much of each sector a read gives (its command says, so it isn't in a state)
 	bool changed;       // its firmware has been written
 	uint8_t firmware[65536];  // as READ and WRITE BUFFER see it: only the drive's name in it is known, until a game updates it
 	bool download;      // takes new firmware

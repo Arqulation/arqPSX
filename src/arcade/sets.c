@@ -99,8 +99,8 @@ static int discPlace(const struct ArcRegion* region) {
 			return i;
 		}
 	}
-	if (!strcmp(arcTags[region->tag], "cdrom")) {
-		return 0;  // (Twinkle's program, with its sounds on the hard disk. Its other disc is the external player's film.)
+	if (!strcmp(arcTags[region->tag], "cdrom") || !strcmp(arcTags[region->tag], "cdxa_pcb:ata:0:cdrom")) {
+		return 0;  // (Twinkle's program, with its sounds on the hard disk, whose other disc is the external player's film; or System 12's CD board)
 	}
 	if (!strncmp(arcTags[region->tag], "pccard:", 7)) {
 		return 0;  // (a G-NET's card)

@@ -215,7 +215,7 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			case ARC_FIELD_TRIGGER: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Accelerator"; break;
 			case ARC_FIELD_BRAKE: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_L2; name = "Brake Pedal"; break;
 			case ARC_FIELD_STICK_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Rod X"; index = rightStick(arcStrings[arcPorts[i].tag]); break;
-			case ARC_FIELD_STICK_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Rod Y"; index = rightStick(arcStrings[arcPorts[i].tag]); break;
+			case ARC_FIELD_STICK_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = arcGame.set->board == ARC_BOARD_NAMCOS12 ? "Speed Lever" : "Rod Y"; index = rightStick(arcStrings[arcPorts[i].tag]); break;
 			case ARC_FIELD_MOUSE_Y: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_RIGHT; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Reel"; break;
 			case ARC_FIELD_GUN_X: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Aim X"; break;
 			case ARC_FIELD_GUN_Y: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_Y; name = "Aim Y"; break;
@@ -416,9 +416,10 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 				if (v > -0.08f && v < 0.08f) v = 0;
 				if ((n & 3) == 2 || (n & 3) == 3) v = -v;  // (the right sticks are in the cabinet the other way around)
 				boardAnalog(p, n, (uint16_t) ((v < -1 ? 0 : v + 1) * 511.5f));
-			} else if (isAnalog(f->kind) && (!strncasecmp(tag, "analog", 6) || !strncmp(tag, "ADC", 3) || !strncmp(tag, "HANDLE", 6))) {
+			} else if (isAnalog(f->kind) && (!strncasecmp(tag, "analog", 6) || !strncmp(tag, "ADC", 3) || !strncmp(tag, "HANDLE", 6) || !strncmp(tag, "JVS_ANALOG", 10))) {
 				float v;
 				int low, high;
+				bool const truck = p->sys12 && !strcmp(arcGame.set->machine, "truckk");
 				// (what the cabinets' own turn between, by MAME's notes)
 				if (f->kind == ARC_FIELD_TRIGGER) {
 					v = 0;
@@ -436,6 +437,8 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 					v = v * 2 - 1;
 					low = p->sys11 ? 0x7F : 0xC0, high = p->sys11 ? 0 : 0xF0;
 					if (p->sys12) low = 0, high = 0x15A;
+					if (truck) low = 0x3FF, high = 0;
+					if (*tag == 'J') low = f->kind == ARC_FIELD_PEDAL ? 0x3B6 : 0x1F8, high = f->kind == ARC_FIELD_PEDAL ? 0x11A : 0xF8;
 				} else {
 					bool const y = f->kind == ARC_FIELD_STICK_Y;
 					v = axis(state, port, RETRO_DEVICE_INDEX_ANALOG_LEFT, y ? RETRO_DEVICE_ID_ANALOG_Y : RETRO_DEVICE_ID_ANALOG_X,
@@ -445,6 +448,9 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 					high = f->kind == ARC_FIELD_PADDLE ? 0xB7 : 0xDF;
 					if (p->sys11) low = 0xC8, high = 0x38;
 					if (p->sys12) low = 0xE0, high = 0x320;
+					if (truck) low = 0, high = 0x3FF;
+					if (*tag == 'J') low = 0x298, high = 0x58;
+					if (p->sys12 && y) low = 0x95, high = 0x397;  // (a train's lever, whose middle isn't half way)
 					if (p->zn) low = 1, high = 0xFF;
 				}
 				boardAnalog(p, tag[strlen(tag) - 1] - '0' + (*tag == 'H' ? 2 : 0), (uint16_t) ((float) low + (v + 1) * 0.5f * (float) (high - low) + 0.5f));

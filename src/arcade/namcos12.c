@@ -6,7 +6,9 @@
 #include "namcos12.h"
 
 #include "psx.h"
+#include "cdxa.h"
 #include "h8300h.h"
+#include "jvs.h"
 #include "namco.h"
 #include "sets.h"
 
@@ -51,6 +53,8 @@ struct Sys12 {
 	int64_t clockBase, clockAt;  // the seconds since 1970 it showed at a cycle
 	// Not in the state:
 	struct Link* link;
+	struct Cdxa* cdxa;
+	struct Jvs* jvs;               // the I/O boards of the games that aren't for a JAMMA cabinet
 	struct H8Bus bus, linkBus;
 	const uint8_t *program, *banked;
 	uint32_t programSize, bankedSize;
@@ -79,6 +83,7 @@ static uint8_t bits(uint32_t v, const char* order) {  // which of v's bits each 
 }
 
 static uint8_t switches(const struct Sys12* s, uint32_t n) {
+	if (s->jvs) return 0xFF;
 	uint32_t const p1 = namcoPort("JVS_PLAYER1", 0, s->held, 0), p2 = namcoPort("JVS_PLAYER2", 0, s->held, 0);
 	switch (n) {
 	case 0: return (uint8_t) ~bits(p2, "hpabfedc");  // start, buttons 3, 2, 1, up, down, left, right
@@ -159,9 +164,9 @@ static void chipWriteWord(uint32_t a, uint16_t v) {
 static uint8_t chipIn(enum H8Port port) {
 	struct Sys12* s = machine->sys12;
 	switch (port) {
-	case H8_P6: return 0xFF;  // (bit 1: no JVS board has been set up)
+	case H8_P6: return s->jvs && jvsReady(s->jvs) ? 0xFD : 0xFF;  // (bit 1: the JVS boards have no addresses yet)
 	case H8_P7: return (uint8_t) namcoPort("DSW", 0xFF, s->held, 0);
-	case H8_P8: return 0xEF;  // (bit 4: nor is one there)
+	case H8_P8: return s->jvs ? 0xFF : 0xEF;  // (bit 4: there are some)
 	case H8_PB: return (uint8_t) (s->vblank << 7 | (s->portB & 0x7F) | 0x7F);
 	default: return 0xFF;
 	}
@@ -177,7 +182,25 @@ static uint16_t chipAnalog(unsigned channel) {
 	static const char* const tags[4] = { "ADC_0", "ADC_1", "ADC_2", "ADC_3" };
 	struct Sys12* s = machine->sys12;
 	if (channel > 3) return 0;
-	return s->rifle ? s->analog[channel] : (uint16_t) namcoPort(tags[channel], 0, s->held, s->analog[channel]);
+	return s->rifle || (s->jvs && !channel) ? s->analog[channel] : (uint16_t) namcoPort(tags[channel], 0, s->held, s->analog[channel]);
+}
+
+// (a line's bit is 147 of the H8's cycles)
+enum { JVS_BIT = 147, JVS_SLICE = 2048 };
+static void chipSent(unsigned serial, bool level) {
+	struct Sys12* s = machine->sys12;
+	if (!serial && s->jvs) jvsSent(s->jvs, s->chip.clock, level);
+}
+static void jvsRun(struct Sys12* s, int64_t to) {
+	struct Jvs* const j = s->jvs;
+	while (s->chip.clock < to) {
+		// (in slices shorter than the time before an answer, so that none is late)
+		int64_t until = s->chip.clock + JVS_SLICE;
+		if (until > to) until = to;
+		if (j->next && j->next < until) until = j->next;
+		if (until > s->chip.clock) h8Run(&s->chip, &s->bus, until);
+		if (j->next && s->chip.clock >= j->next) h8Line(&s->chip, 0, jvsBit(j));
+	}
 }
 
 static uint8_t* linkByte(uint32_t a) {
@@ -243,10 +266,12 @@ static void linkSharedWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask
 
 void sys12Run(struct Psx* p) {
 	linkRun(p);
+	if (p->sys12->cdxa) cdxaRun(p, p->sys12->cdxa);
 	struct Sys12* s = p->sys12;
 	machine = p;
 	int64_t const to = (p->cycles - s->chipAt) / CHIP_CYCLE;
-	if (to > s->chip.clock) h8Run(&s->chip, &s->bus, to);
+	if (s->jvs) jvsRun(s, to);
+	else if (to > s->chip.clock) h8Run(&s->chip, &s->bus, to);
 }
 void sys12Vblank(struct Psx* p, bool in) {
 	struct Sys12* s = p->sys12;
@@ -289,6 +314,7 @@ uint16_t sys12Read(struct Psx* p, uint32_t a) {
 		}
 	}
 	if (s->link && linkHas(a)) return linkSharedRead(p, a);
+	if (s->cdxa && cdxaHas(a)) return cdxaRead(p, s->cdxa, a);
 	if (a >= 0x1FA00000) return s->banked ? romWord(s->banked, s->bankedSize, s->bank * WINDOW + (a & (WINDOW - 1))) : 0xFFFF;
 	if (a >= 0x1F080000 && a < 0x1F084000) {
 		sys12Run(p);
@@ -307,6 +333,8 @@ void sys12Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	struct Sys12* s = p->sys12;
 	if (s->link && linkHas(a)) {
 		linkSharedWrite(p, a, v, mask);
+	} else if (s->cdxa && cdxaHas(a)) {
+		cdxaWrite(p, s->cdxa, a, v, mask);
 	} else if (a >= 0x1F080000 && a < 0x1F084000) {
 		sys12Run(p);
 		uint16_t* const to = &s->shared[(a & 0x3FFF) >> 1];
@@ -366,10 +394,20 @@ void sys12Audio(struct Psx* p, int16_t* samples, int n) {
 	sys12Run(p);
 	namcoVoicesTo(&s->voices, p->cycles);
 	namcoVoicesMix(&s->voices, samples, n);
+	if (s->cdxa) cdxaAudio(s->cdxa, samples, n);
 }
 
 void sys12Input(struct Psx* p, int player, uint32_t held) {
-	p->sys12->held[player & 3] = held;
+	struct Sys12* s = p->sys12;
+	s->held[player & 3] = held;
+	if (!s->jvs) return;
+	static const char* const tags[3] = { "JVS_ANALOG_INPUT1", "JVS_ANALOG_INPUT2", "JVS_ANALOG_INPUT3" };
+	s->jvs->system = (uint8_t) namcoPort("JVS_SYSTEM", 0, s->held, 0);
+	s->jvs->players[0] = (uint16_t) namcoPort("JVS_PLAYER1", 0, s->held, 0);
+	s->jvs->players[1] = (uint16_t) namcoPort("JVS_PLAYER2", 0, s->held, 0);
+	for (int i = 0; i < 3; i++) s->jvs->analog[i] = (uint16_t) namcoPort(tags[i], 0, s->held, (uint32_t) s->analog[i + 1] << 6);
+	jvsCoin(s->jvs, 0, namcoPort("JVS_COIN1", 0, s->held, 0) & 1);
+	jvsCoin(s->jvs, 1, namcoPort("JVS_COIN2", 0, s->held, 0) & 1);
 }
 bool sys12HasGuns(const struct Psx* p) {
 	return p->sys12->guns || p->sys12->rifle;
@@ -407,6 +445,8 @@ void sys12Reset(struct Psx* p) {
 	s->chipAt = p->cycles;
 	h8Power(&s->chip, H8_3002);
 	if (s->link) memset(s->link, 0, sizeof *s->link);
+	if (s->jvs) jvsReset(s->jvs);
+	if (s->cdxa) cdxaReset(s->cdxa, p->cycles);
 	namcoVoicesReset(&s->voices, p->cycles);
 	// (the CPU boards of most games start with twelve bytes of the program in RAM, and it isn't known what puts them there)
 	if (s->copies && s->programSize >= 0x2028C) memcpy(p->ram + 0x10000, s->program + 0x20280, 12);
@@ -422,10 +462,6 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 	const struct ArcMemory *program = arcMemory("maincpu:rom"), *banked = arcMemory("bankedroms"), *chip = arcMemory("sub"), *samples = arcMemory("c352");
 	if (!program || !program->size || !chip || chip->size != 0x80000 || !samples || !samples->size) {
 		snprintf(problem, size, "it has no program or sound");
-		return false;
-	}
-	if (!strcmp(arcGame.set->machine, "coh716")) {
-		snprintf(problem, size, "its board has 16 MB of RAM, which isn't emulated");
 		return false;
 	}
 	struct Sys12* s = calloc(1, sizeof *s);
@@ -449,7 +485,7 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 	s->clockBase = 978307200;  // 2001: the frontend sets the real time
 	s->bus = (struct H8Bus) {
 		.rom = chip->data, .romMask = chip->size - 1, .read = chipRead, .write = chipWrite, .in = chipIn, .out = chipOut,
-		.writeWord = chipWriteWord, .analog = chipAnalog, .clocked = serialClock,
+		.writeWord = chipWriteWord, .analog = chipAnalog, .clocked = serialClock, .sent = chipSent,
 		.clockUp = { 147, 0 }, .clockDown = { 16, 0 },  // (the first line's clock is an eighth of 14.7456 MHz)
 	};
 	if (!strcmp(arcGame.set->machine, "kartduel")) {
@@ -459,6 +495,30 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 			return false;
 		}
 		s->linkBus = (struct H8Bus) { .rom = s->link->ram, .romMask = 0xFFFF, .read = linkRead, .write = linkWrite, .in = linkIn, .out = linkOut };
+	}
+	bool const drives = !strcmp(arcGame.set->machine, "technodr"), rails = !strcmp(arcGame.set->machine, "aplarail");
+	if (drives || rails) {
+		s->jvs = calloc(1, sizeof *s->jvs);
+		if (!s->jvs) {
+			sys12Stop(p);
+			return false;
+		}
+		s->jvs->bit = JVS_BIT;
+		// (the H8's program has a list of the boards it takes)
+		s->jvs->names[0] = drives ? "namco ltd.;EM I/O1-02;Ver2.00" : "namco ltd.;I/O CYBER LEAD;Ver1.03";
+		if (drives) s->jvs->names[1] = "namco ltd.;EM Pri1-01;Ver2.00";
+		s->jvs->log = getenv("PSX_ARCLOG") != NULL;
+		// (the controls at rest, by MAME's notes)
+		if (rails) s->analog[0] = 0x216;
+		else s->analog[1] = 0x178, s->analog[2] = 0x1F8, s->analog[3] = 0x3B6;
+	}
+	if (!strcmp(arcGame.set->machine, "truckk")) s->analog[0] = 0x200, s->analog[1] = s->analog[2] = 0x3FF;
+	if (!strcmp(arcGame.set->machine, "truckk") || !strcmp(arcGame.set->machine, "cdxa_pcb")) {
+		s->cdxa = cdxaCreate(problem, size, getenv("PSX_ARCLOG") != NULL);
+		if (!s->cdxa) {
+			sys12Stop(p);
+			return false;
+		}
 	}
 	const struct ArcMemory* settings = arcMemory("at28c16");  // (some sets have what the board's EEPROM left the factory with)
 	if (settings && settings->size == sizeof s->eeprom.data) memcpy(s->eeprom.data, settings->data, sizeof s->eeprom.data);
@@ -475,6 +535,8 @@ void sys12Stop(struct Psx* p) {
 	if (!p->sys12) return;
 	spuSetBoard(NULL);
 	free(p->sys12->link);
+	free(p->sys12->jvs);
+	cdxaFree(p->sys12->cdxa);
 	free(p->sys12);
 	p->sys12 = NULL;
 	p->board = p->boardHigh = false;
@@ -514,10 +576,13 @@ void sys12State(struct Psx* p, struct SaveState* s) {
 		STATE(s, b->link->registers);
 		STATE(s, b->link->runs);
 	}
+	if (b->jvs) jvsState(b->jvs, s);
+	if (b->cdxa) cdxaState(p, b->cdxa, s);
 	namcoVoicesKept(&b->voices, s);
 	if (!s->load || !s->data) return;
 	STATE_BOOLS(&b->tagDma, &b->vblank, &b->clockOn, &b->clockLine);
 	h8Loaded(&b->chip, H8_3002);
+	if (b->jvs) jvsLoaded(b->jvs, b->chip.clock);
 	if (b->link) {
 		STATE_BOOLS(&b->link->runs);
 		h8Loaded(&b->link->chip, H8_3002);
