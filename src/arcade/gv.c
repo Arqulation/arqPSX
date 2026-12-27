@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "arcade/gv.h"
 
+#include "arcade/eeprom93.h"
 #include "arcade/files.h"
 #include "arcade/flash.h"
 #include "arcade/namco.h"
@@ -17,17 +18,9 @@
 
 // The memory map and what's wired to its ports are as MAME's konami/konamigv.cpp notes them.
 
-enum { SECOND = 33868800, DRIVE = 4, WORDS = 64, FLASH = 0x80000, BANK = 0x200000, BANKS = 4 };
+enum { SECOND = 33868800, DRIVE = 4, FLASH = 0x80000, BANK = 0x200000, BANKS = 4 };
 enum Kind { PLAIN, BOWLS, POOL, SHOOTS, SENSES };  // what a game adds
 
-struct Eeprom {              // a 93C46, by words
-	uint16_t data[WORDS];
-	uint32_t shift;
-	uint8_t bits;            // how many of a command have come, from its start bit on
-	bool select, clock, in, out, writable;
-	uint8_t giving;          // bits left to read out
-	uint16_t word;
-};
 struct Ball {                // a uPD4701
 	uint16_t x, y, heldX, heldY;
 };
@@ -45,7 +38,7 @@ struct Sensors {
 struct Gv {
 	struct Scsi scsi;
 	struct ScsiLink link;
-	struct Eeprom eeprom;
+	struct Eeprom93 eeprom;
 	struct Flash flash;
 	struct Bank banks[BANKS];
 	uint32_t address;        // the banks'
@@ -62,50 +55,6 @@ struct Gv {
 	int64_t dirtyAt, flashAt;
 	bool dirty, flashDirty, log;
 };
-
-// --- the EEPROM
-
-static bool eepromLines(struct Eeprom* e, bool in, bool select, bool clock) {
-	bool changed = false;
-	if (!select) {
-		e->bits = e->giving = 0;
-		e->shift = 0;
-		e->out = true;  // (never busy)
-	} else if (clock && !e->clock) {
-		if (e->giving) {
-			e->out = e->word >> --e->giving & 1;
-			if (!e->giving) {  // (on to the next word while it's clocked)
-				e->shift = (e->shift + 1) & (WORDS - 1);
-				e->word = e->data[e->shift];
-				e->giving = 16;
-			}
-		} else if (e->bits || in) {
-			e->shift = e->shift << 1 | in;
-			e->bits++;
-			unsigned const op = e->bits >= 9 ? e->shift >> (e->bits - 3) & 3 : 0, at = e->bits >= 9 ? e->shift >> (e->bits - 9) & 63 : 0;
-			bool const all = op == 0 && at >> 4 == 1;
-			if (e->bits == 9 && op == 2) {
-				e->shift = at;
-				e->word = e->data[at];
-				e->giving = 16;
-				e->out = false;
-			} else if (e->bits == 9 && op == 3) {
-				if (e->writable) e->data[at] = 0xFFFF, changed = true;
-				e->bits = 0, e->shift = 0;
-			} else if (e->bits == 9 && op == 0 && !all) {
-				if (at >> 4 == 2 && e->writable) memset(e->data, 0xFF, sizeof e->data), changed = true;
-				if (at >> 4 == 3) e->writable = true;
-				if (at >> 4 == 0) e->writable = false;
-				e->bits = 0, e->shift = 0;
-			} else if (e->bits == 25) {  // (a word to write, or to write everywhere)
-				for (int i = 0; i < WORDS && e->writable; i++) if (all || i == (int) at) e->data[i] = (uint16_t) e->shift, changed = true;
-				e->bits = 0, e->shift = 0;
-			}
-		}
-	}
-	e->select = select, e->clock = clock, e->in = in;
-	return changed;
-}
 
 // --- the bowling game's flash
 
@@ -338,7 +287,7 @@ void gvWrite(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 	}
 	if (a == 0x1F180000) {
 		if (!(mask & 0xFF)) return;
-		if (eepromLines(&s->eeprom, v & 1, v >> 1 & 1, v >> 2 & 1)) s->dirty = true, s->dirtyAt = p->cycles;
+		if (eeprom93Lines(&s->eeprom, v & 1, v >> 1 & 1, v >> 2 & 1)) s->dirty = true, s->dirtyAt = p->cycles;
 		bool const clock = v >> 4 & 1;
 		if (clock && !s->sensors.checkClock) s->sensors.check = (uint16_t) (s->sensors.check << 1 | s->sensors.check >> 15);
 		s->sensors.checkClock = clock;
@@ -401,9 +350,7 @@ void gvReset(struct Psx* p) {
 	scsiReset(&s->scsi);
 	atapiReset(&s->scsi.drive);
 	memset(&s->link, 0, sizeof s->link);
-	s->eeprom.select = s->eeprom.clock = s->eeprom.writable = false;
-	s->eeprom.bits = s->eeprom.giving = 0;
-	s->eeprom.out = true;
+	eeprom93Reset(&s->eeprom);
 	flashReset(&s->flash);
 	memset(s->banks, 0, sizeof s->banks);
 	s->address = 0;
@@ -442,7 +389,7 @@ bool gvStart(struct Psx* p, char* problem, size_t size) {
 		s->flash = (struct Flash) { .data = s->memory, .size = FLASH, .maker = 0xB0, .device = 0xED };
 		if (flash) for (uint32_t i = 0; i + 1 < flash->size && i < FLASH; i += 2) s->memory[i] = flash->data[i + 1], s->memory[i + 1] = flash->data[i];
 	}
-	for (uint32_t i = 0; i < WORDS; i++) s->eeprom.data[i] = settings && settings->size >= 2 * WORDS ? (uint16_t) (settings->data[2 * i] << 8 | settings->data[2 * i + 1]) : 0xFFFF;
+	eeprom93Fill(&s->eeprom, settings ? settings->data : NULL, settings ? settings->size : 0);
 	p->gv = s;
 	p->board = true;
 	scsiInit(&s->scsi, disc, DRIVE);
@@ -480,13 +427,10 @@ void gvState(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->sensed);
 	STATE(s, b->sensors);
 	if (!s->load || !s->data) return;
-	struct Eeprom* e = &b->eeprom;
 	struct Sensors* t = &b->sensors;
-	STATE_BOOLS(&b->link.irq, &e->select, &e->clock, &e->in, &e->out, &e->writable, &b->ballsHeld, &b->ballsReset, &t->clock, &t->beat, &t->checkClock, &t->print);
+	eeprom93Loaded(&b->eeprom);
+	STATE_BOOLS(&b->link.irq, &b->ballsHeld, &b->ballsReset, &t->clock, &t->beat, &t->checkClock, &t->print);
 	b->link.parts &= 3;
-	if (e->bits > 24) e->bits = 0;
-	if (e->giving > 16) e->giving = 0;
-	if (e->giving) e->shift &= WORDS - 1;
 	flashLoaded(&b->flash, p->cycles);
 	for (int i = 0; i < BANKS; i++) {
 		if (b->banks[i].mode > BANK_PROGRAMS) b->banks[i].mode = BANK_READS;

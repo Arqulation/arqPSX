@@ -7,6 +7,7 @@
 #include "psx.h"
 #include "arcade/namcos12.h"
 #include "arcade/sys573.h"
+#include "arcade/gq.h"
 #include "arcade/gv.h"
 #include "arcade/namcos10.h"
 #include "arcade/twinkle.h"
@@ -156,13 +157,13 @@ static void run(struct Psx* p, int channel) {
 		d->listNext = address;
 		gpuListPump(p);
 		return;
-	} else if (channel == PIO && ((p->sys573 && !toDevice) || p->twinkle || p->gv || (p->sys10 && !toDevice && sys10DmaFromDrive(p)))) {
+	} else if (channel == PIO && ((p->sys573 && !toDevice) || p->twinkle || p->gv || p->gq || (p->sys10 && !toDevice && sys10DmaFromDrive(p)))) {
 		// (an arcade board's CD-ROM drive: the words go as it has them)
 		uint32_t size = d->bcr[PIO] & 0xFFFF, blocks = sync ? d->bcr[PIO] >> 16 : 1;
 		d->remaining[PIO] = (size ? size : 0x10000) * (blocks ? blocks : 0x10000);
 		d->cursor[PIO] = address;
 		if (sync) d->bcr[PIO] &= 0xFFFF;
-		if (p->gv) gvDmaPump(p); else if (p->sys10) sys10DmaPump(p); else if (p->twinkle) twinkleDmaPump(p); else sys573DmaPump(p);
+		if (p->gv) gvDmaPump(p); else if (p->gq) gqDmaPump(p); else if (p->sys10) sys10DmaPump(p); else if (p->twinkle) twinkleDmaPump(p); else sys573DmaPump(p);
 		return;
 	} else if ((channel == MDEC_IN || channel == MDEC_OUT) && sync == 1) {
 		uint32_t size = d->bcr[channel] & 0xFFFF, blocks = d->bcr[channel] >> 16;
@@ -428,7 +429,7 @@ void dmaWrite(struct Psx* p, uint32_t address, uint32_t value) {
 		d->doneAt[PIO] = 0;
 		finish(p, PIO);
 	}
-	if (channel == PIO && (p->gv || p->twinkle) && d->doneAt[PIO] && !d->remaining[PIO]) {
+	if (channel == PIO && (p->gv || p->gq || p->twinkle) && d->doneAt[PIO] && !d->remaining[PIO]) {
 		// (their words have all gone by now: a game that goes by the SCSI chip's interrupt may start the next ones already)
 		d->doneAt[PIO] = 0;
 		finish(p, PIO);

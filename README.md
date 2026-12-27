@@ -101,6 +101,11 @@ is played with light guns or the left stick, and reloads with a shot beside the 
 feel the player's pulse and sweat: the pulse is 80 beats a minute, L2 slows it to 50 and R2 takes it to 150, and pushing the right stick up sweats. What their printer would
 print isn't shown. The board is arqPSX's own, from MAME's descriptions.
 
+Konami's GQ is one game, `cryptklr`: the set's zip with, in a folder of the set's name beside it, its hard disk's CHD. Up to three play, with light guns or
+the left stick, and Reload is a button. The first time, hold the test switch (R3) from the start until the game says RELEASE TEST SW, about a minute, which fills
+its settings; they're kept in `<set>.nv`, and what it writes to its disk in `<set>.flash`. Its sound board's chips are Arqulators' shared ones, after ares's and MAME's; the rest is
+arqPSX's own, from MAME's descriptions.
+
 Namco's System 10 runs from the set's zip, and its settings are kept in `<set>.nv`. The two `gahaha` games have two sticks for each player: the pad's.
 `ptblank3` and `gunbalina` are played with light guns or the left stick, and `g13jnr`'s rifle with either, too; its Scope Sensor button is
 for taking the eye off the scope. The games with music in MP3 (`g13jnr`, `nicetsuk` and `squizchs`) have their second processor and decoder. How the games are

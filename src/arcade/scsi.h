@@ -7,11 +7,24 @@
 #include <stdint.h>
 
 #include "arcade/atapi.h"
+#include "ata.h"
 
 struct SaveState;
 struct Psx;
 
-// Symbios' 53CF96 SCSI controller, with one CD-ROM drive on its bus. The times are in the CPU's cycles.
+// A hard disk on the bus, in the CD-ROM drive's place
+struct ScsiDisk {
+	uint32_t at, left;             // the next sector, and how many bytes the command still moves
+	uint32_t arm;                  // where the last command left the heads
+	uint8_t key, asc;              // the last command's sense
+	bool sectors, in;              // it moves sectors, or a reply; to the computer
+	struct AtaKept kept;           // what's been written
+	// Not in the state:
+	struct AtaDisk* file;
+	bool changed;                  // since the board last looked
+};
+
+// Symbios' 53CF96 SCSI controller, with one drive on its bus. The times are in the CPU's cycles.
 struct Scsi {
 	uint32_t count, counter;       // the transfer's, as set and as it runs
 	uint8_t fifo[16], fill;
@@ -31,6 +44,7 @@ struct Scsi {
 	bool log;
 	struct Atapi drive;
 	uint8_t target;                // the drive's number on the bus
+	struct ScsiDisk* disk;         // it's this, not the CD-ROM drive
 };
 
 // How a board has it wired to the CPU: its interrupt line, and the DMA's word under way
@@ -41,6 +55,8 @@ struct ScsiLink {
 };
 
 void scsiInit(struct Scsi* s, struct Disc* disc, int id);
+// A hard disk instead
+void scsiInitDisk(struct Scsi* s, struct ScsiDisk* disk, int id);
 void scsiReset(struct Scsi* s);
 uint8_t scsiRead(struct Scsi* s, int64_t now, int reg);
 void scsiWrite(struct Scsi* s, int64_t now, int reg, uint8_t v);

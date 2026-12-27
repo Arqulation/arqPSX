@@ -289,6 +289,7 @@ struct Psx {
 	struct Zn* zn;
 	struct Twinkle* twinkle;
 	struct Gv* gv;
+	struct Gq* gq;
 	struct Sys10* sys10;
 	// A ROM of the board's besides, which its programs run from: its physical address, and its bytes (0: none)
 	const uint8_t* boardCode;

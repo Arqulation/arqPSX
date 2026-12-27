@@ -23,7 +23,8 @@ MAME = "0.289"
 DRIVERS = [("SYS573", ["src/mame/konami/ksys573.cpp"]), ("NAMCOS11", ["src/mame/namco/namcos11.cpp"]),
            ("NAMCOS12", ["src/mame/namco/namcos12.cpp"]), ("ZN", ["src/mame/sony/zn.cpp"]),
            ("TWINKLE", ["src/mame/konami/twinkle.cpp"]), ("ZN", ["src/mame/sony/taitogn.cpp"]),
-           ("KONAMIGV", ["src/mame/konami/konamigv.cpp"]), ("NAMCOS10", ["src/mame/namco/namcos10.cpp"])]
+           ("KONAMIGV", ["src/mame/konami/konamigv.cpp"]), ("NAMCOS10", ["src/mame/namco/namcos10.cpp"]),
+           ("KONAMIGQ", ["src/mame/konami/konamigq.cpp"])]
 
 # Lists of inputs that several drivers share.
 SHARED_INPUTS = ["src/mame/shared/mahjong.cpp"]

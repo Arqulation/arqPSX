@@ -17,6 +17,7 @@ enum { FUNCTION = 8, SERVICE = 0x10, GONE = 0x20, ILLEGAL = 0x40, BUS_RESET = 0x
 enum { DATA_OUT, DATA_IN, COMMAND, STATUS, MESSAGE_OUT = 6, MESSAGE_IN, FREE = 16, THINKS };      // the drive's phase; bit 0: to the computer
 enum { IDLE, SELECTS, NOBODY, SENDS, SENT, MOVES, MOVED, COMPLETES, PADS, RESETS };
 enum { TIME_SELECT = 200, TIME_COMMAND = 8000, TIME_SECTOR = 112896, REJECT = 7 };
+enum { TIME_DISK_COMMAND = 10000, TIME_DISK_SECTOR = 4200, TIME_DISK_TURN = 188000, TIME_DISK_SEEK = 600000 };        // (4 MB a second; half a turn; all the way across)
 enum { FEATURES = 0x40 };                                                                        // config 2: the counter's third byte
 
 static void later(struct Scsi* s, int64_t now, int64_t time) {
@@ -30,12 +31,135 @@ static void enter(struct Scsi* s, int phase) {
 	if (phase < FREE) s->lines = (uint8_t) phase;
 }
 
+// --- a hard disk
+
+static bool diskFails(struct ScsiDisk* d, uint8_t key, uint8_t asc) {
+	d->key = key, d->asc = asc;
+	d->left = 0;
+	return false;
+}
+static bool diskReplies(struct Scsi* s, uint32_t size, uint32_t most) {  // from the buffer
+	s->disk->left = size < most ? size : most;
+	return true;
+}
+
+static bool diskObey(struct Scsi* s, int64_t* seek) {
+	struct ScsiDisk* d = s->disk;
+	const uint8_t* const c = s->packet;
+	uint8_t* const out = s->drive.buffer;
+	uint32_t const all = ataSectors(d->file);
+	uint8_t const key = d->key, asc = d->asc;
+	d->key = d->asc = 0;
+	d->left = 0, d->in = true, d->sectors = false;
+	if ((c[1] >> 5) && c[0] != 0x03 && c[0] != 0x12) return diskFails(d, 5, 0x25);  // (it's all one unit)
+	switch (c[0]) {
+	case 0x00: case 0x1B: case 0x1E: case 0x2F: case 0x35: return true;  // ready; start, lock, verify, flush: nothing to do
+	case 0x01: case 0x0B: case 0x2B: return true;                       // (seeks)
+	case 0x03:
+		memset(out, 0, 18);
+		out[0] = 0x70, out[2] = key, out[7] = 10, out[12] = asc;
+		return diskReplies(s, 18, c[4]);
+	case 0x12:
+		memset(out, 0, 36);
+		out[0] = c[1] >> 5 ? 0x7F : 0, out[2] = 2, out[3] = 2, out[4] = 31;
+		memcpy(out + 8, "ARQ     HARD DISK       1.0 ", 28);
+		return diskReplies(s, 36, c[4]);
+	case 0x15:
+		d->in = false;
+		return diskReplies(s, c[4], sizeof s->drive.buffer);
+	case 0x1A: {
+		const uint16_t* const about = ataIdentity(d->file);
+		uint32_t const cylinders = about[1];
+		int const page = c[2] & 0x3F;
+		uint32_t n = 4;
+		memset(out, 0, 64);
+		if (!(c[1] & 8)) {
+			out[3] = 8;
+			out[n + 1] = (uint8_t) (all >> 16), out[n + 2] = (uint8_t) (all >> 8), out[n + 3] = (uint8_t) all;
+			out[n + 6] = ATA_SECTOR >> 8;
+			n += 8;
+		}
+		if (page == 3 || page == 0x3F) {
+			out[n] = 3, out[n + 1] = 0x16, out[n + 3] = (uint8_t) about[3];
+			out[n + 11] = (uint8_t) about[6], out[n + 12] = ATA_SECTOR >> 8, out[n + 15] = 1;
+			n += 24;
+		}
+		if (page == 4 || page == 0x3F) {
+			out[n] = 4, out[n + 1] = 0x16;
+			out[n + 2] = (uint8_t) (cylinders >> 16), out[n + 3] = (uint8_t) (cylinders >> 8), out[n + 4] = (uint8_t) cylinders, out[n + 5] = (uint8_t) about[3];
+			out[n + 20] = 5400 >> 8, out[n + 21] = 5400 & 0xFF;
+			n += 24;
+		}
+		if (page && n < 28) return diskFails(d, 5, 0x24);
+		out[0] = (uint8_t) (n - 1);
+		return diskReplies(s, n, c[4]);
+	}
+	case 0x25: {
+		uint32_t const last = all - 1;
+		uint8_t const reply[8] = { (uint8_t) (last >> 24), (uint8_t) (last >> 16), (uint8_t) (last >> 8), (uint8_t) last, 0, 0, ATA_SECTOR >> 8, 0 };
+		memcpy(out, reply, sizeof reply);
+		return diskReplies(s, 8, 8);
+	}
+	case 0x08: case 0x0A: case 0x28: case 0x2A: {
+		bool const brief = c[0] < 0x20;
+		uint32_t const at = brief ? (uint32_t) (c[1] & 0x1F) << 16 | (uint32_t) c[2] << 8 | c[3] : (uint32_t) c[2] << 24 | (uint32_t) c[3] << 16 | (uint32_t) c[4] << 8 | c[5];
+		uint32_t const n = brief ? c[4] ? c[4] : 256 : (uint32_t) c[7] << 8 | c[8];
+		if (at >= all || n > all - at) return diskFails(d, 5, 0x21);
+		if (at != d->arm) *seek = TIME_DISK_TURN + (int64_t) TIME_DISK_SEEK * (at > d->arm ? at - d->arm : d->arm - at) / all;
+		d->at = at, d->left = n * ATA_SECTOR;
+		d->arm = at + n;
+		d->sectors = true, d->in = !(c[0] & 2);
+		return true;
+	}
+	}
+	return diskFails(d, 5, 0x20);
+}
+static uint32_t diskPart(struct Scsi* s) {  // the next of what it moves
+	struct ScsiDisk* d = s->disk;
+	if (!d->sectors) {
+		uint32_t const n = d->left;
+		if (d->in) d->left = 0;
+		return n;
+	}
+	if (d->in) {
+		if (!ataSector(d->file, &d->kept, d->at, s->drive.buffer)) memset(s->drive.buffer, 0, ATA_SECTOR), d->key = 3, d->asc = 0x11, s->result = 2;
+		d->at++, d->left -= ATA_SECTOR;
+	}
+	return ATA_SECTOR;
+}
+static void diskGiven(struct Scsi* s) {
+	struct ScsiDisk* d = s->disk;
+	if (!d->sectors) {
+		d->left = 0;
+		return;
+	}
+	if (ataSectorPut(d->file, &d->kept, d->at, s->drive.buffer)) d->changed = true;
+	else d->key = 3, d->asc = 0x0C, s->result = 2;
+	d->at++, d->left -= ATA_SECTOR;
+}
+
 // --- the drive
+
+static void enterPart(struct Scsi* s, int64_t now) {  // of a hard disk's
+	struct ScsiDisk* d = s->disk;
+	enter(s, d->in ? DATA_IN : DATA_OUT);
+	if (d->sectors && d->in) {
+		s->sectorAt += TIME_DISK_SECTOR;
+		if (s->sectorAt < now) s->sectorAt = now;
+		later(s, s->sectorAt, 0);
+	} else {
+		s->size = diskPart(s);
+	}
+}
 
 static void next(struct Scsi* s, int64_t now) {  // the next part of its data, or its status
 	s->at = s->size = 0;
-	if (!s->drive.left) {
+	if (!(s->disk ? s->disk->left : s->drive.left)) {
 		enter(s, STATUS);
+		return;
+	}
+	if (s->disk) {
+		enterPart(s, now);
 		return;
 	}
 	bool const sectors = s->drive.packet[0] == 0x28 || s->drive.packet[0] == 0xA8;
@@ -55,17 +179,17 @@ static int length(uint8_t command) {
 
 static void obey(struct Scsi* s, int64_t now) {
 	int64_t seek = 0;
-	bool const good = atapiExecute(&s->drive, s->packet, s->packetAt, &seek);
+	bool const good = s->disk ? diskObey(s, &seek) : atapiExecute(&s->drive, s->packet, s->packetAt, &seek);
 	s->result = good ? 0 : 2;
 	if (!good) s->drive.left = 0;
 	if (s->log) {
 		fprintf(stderr, "scsi packet");
 		for (int i = 0; i < s->packetAt; i++) fprintf(stderr, " %02x", s->packet[i]);
-		fprintf(stderr, " -> %s sense %x/%02x left %u\n", good ? "good" : "fails", s->drive.key, s->drive.asc, s->drive.left);
+		fprintf(stderr, " -> %s sense %x/%02x left %u\n", good ? "good" : "fails", s->disk ? s->disk->key : s->drive.key, s->disk ? s->disk->asc : s->drive.asc, s->disk ? s->disk->left : s->drive.left);
 	}
 	s->packetAt = 0;
 	enter(s, THINKS);
-	later(s, now, TIME_COMMAND + seek);
+	later(s, now, (s->disk ? TIME_DISK_COMMAND : TIME_COMMAND) + seek);
 	s->sectorAt = s->due;
 }
 
@@ -87,6 +211,11 @@ static void driveTakes(struct Scsi* s, int64_t now, uint8_t v, bool last) {
 	case DATA_OUT:
 		if (s->at < sizeof s->drive.buffer) s->drive.buffer[s->at++] = v;
 		if (s->at >= s->size) {
+			if (s->disk) {
+				diskGiven(s);
+				next(s, now);
+				return;
+			}
 			atapiGiven(&s->drive);
 			enter(s, STATUS);
 		}
@@ -288,7 +417,7 @@ void scsiRun(struct Scsi* s, int64_t now) {
 		if (s->phase == THINKS) {
 			next(s, now);
 		} else if (s->phase == DATA_IN) {
-			s->size = atapiPart(&s->drive);
+			s->size = s->disk ? diskPart(s) : atapiPart(&s->drive);
 			s->at = 0;
 			s->ready = true;
 		}
@@ -407,10 +536,36 @@ void scsiInit(struct Scsi* s, struct Disc* disc, int id) {
 	scsiReset(s);
 }
 
+void scsiInitDisk(struct Scsi* s, struct ScsiDisk* disk, int id) {
+	memset(s, 0, sizeof *s);
+	atapiInit(&s->drive, NULL);
+	s->disk = disk;
+	s->target = (uint8_t) id;
+	scsiReset(s);
+}
+
 void scsiState(struct Scsi* s, struct SaveState* state, int64_t now) {
 	bool const log = s->log;
 	stateBytes(state, s, offsetof(struct Scsi, drive));
 	atapiState(&s->drive, state, now);
+	if (s->disk) {
+		stateBytes(state, s->disk, offsetof(struct ScsiDisk, file));
+		if (state->load && state->data) {
+			struct ScsiDisk* d = s->disk;
+			STATE_BOOLS(&d->sectors, &d->in);
+			ataKeptLoaded(&d->kept);
+			uint32_t const all = ataSectors(d->file);
+			if (d->at > all) d->at = all;
+			if (d->arm > all) d->arm = all;
+			if (d->sectors) {
+				d->left -= d->left % ATA_SECTOR;
+				if (d->left / ATA_SECTOR > all - d->at) d->left = 0;
+			} else if (d->left > sizeof s->drive.buffer) {
+				d->left = 0;
+			}
+			d->changed = true;  // (what's written may be older or newer than what's in its file)
+		}
+	}
 	if (!state->load || !state->data) return;
 	STATE_BOOLS(&s->dma, &s->attention, &s->ready);
 	s->log = log;

@@ -23,7 +23,7 @@ static uint8_t knobs[2];
 static bool knobWas[2][2];
 static float rolled[2][2];  // what's left of a step of the trackballs
 static float turned[2];     // the part of a step that a turntable has gone
-static float aim[2][2];  // where each gun points, 0 to 1 across and down
+static float aim[3][2];  // where each gun points, 0 to 1 across and down
 static bool clicks[2];  // whether the cabinet has buttons on player 1's L3 and R3, else the service and test switches
 
 static const struct ArcSet* setOf(const char* path) {
@@ -56,7 +56,7 @@ bool arcadeLoad(struct Psx* p, const char* path, retro_environment_t environment
 	settingsFailed = flashFailed = false;
 	memset(knobs, 0, sizeof knobs);
 	turned[0] = turned[1] = 0;
-	for (int i = 0; i < 4; i++) aim[i / 2][i & 1] = 0.5f;
+	for (int i = 0; i < 6; i++) aim[i / 2][i & 1] = 0.5f;
 	bool kept = false;
 	folder = NULL;
 	if (environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder) {
@@ -204,7 +204,10 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			case ARC_FIELD_RIGHT2: id = RETRO_DEVICE_ID_JOYPAD_A; name = "Right Right"; break;
 			case ARC_FIELD_START: id = RETRO_DEVICE_ID_JOYPAD_START; name = "Start"; break;
 			case ARC_FIELD_COIN: id = RETRO_DEVICE_ID_JOYPAD_SELECT; name = "Coin"; break;
-			case ARC_FIELD_BUTTON: if (f->number >= 1 && f->number <= 10) id = buttonIds[f->number - 1]; break;
+			case ARC_FIELD_BUTTON:
+				if (f->number >= 1 && f->number <= 10) id = buttonIds[f->number - 1];
+				if (arcGame.set->board == ARC_BOARD_KONAMIGQ && f->number < 3) name = f->number == 1 ? "Trigger" : "Reload";
+				break;
 			case ARC_FIELD_PADDLE: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Wheel"; break;
 			case ARC_FIELD_PEDAL: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Pedal"; break;
 			case ARC_FIELD_TRIGGER: device = RETRO_DEVICE_ANALOG; index = RETRO_DEVICE_INDEX_ANALOG_BUTTON; id = RETRO_DEVICE_ID_JOYPAD_R2; name = "Accelerator"; break;
@@ -315,13 +318,13 @@ static void readGv(struct Psx* p, retro_input_state_t state) {
 void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_state_t state, bool dpad) {
 	struct ZnPanel* const panel = znPanel(p);
 	if (panel) readPanel(panel, environment, state, dpad);
-	bool const guns = boardHasGuns(p);
+	unsigned const guns = !boardHasGuns(p) ? 0 : arcGame.set->board == ARC_BOARD_KONAMIGQ ? 3 : 2;
 	for (unsigned port = 0; port < 4; port++) {
 		uint32_t held = 0;
 		for (int i = 0; i < 10; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, buttonIds[i])) held |= buttonBits[i];
 		for (size_t i = 0; i < sizeof others / sizeof *others; i++) if (state(port, RETRO_DEVICE_JOYPAD, 0, others[i].id)) held |= others[i].bit;
 		if (panel && !port) held &= SYS573_START | SYS573_COIN | SYS573_BUTTON9 | SYS573_BUTTON10;  // (the others are the panel's)
-		if (dpad && !(panel && !port) && !stickUsed[port] && !(guns && port < 2)) {
+		if (dpad && !(panel && !port) && !stickUsed[port] && !(port < guns)) {
 			unsigned const ways = stickDpadHeld(state, port);
 			for (int i = 0; i < 4; i++) if (ways >> others[i].id & 1) held |= others[i].bit;
 		}
@@ -329,8 +332,11 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 			if (!clicks[0] && (held & SYS573_BUTTON9)) held |= SYS573_SERVICE;
 			if (!clicks[1] && (held & SYS573_BUTTON10)) held |= SYS573_TEST;
 		}
-		if (guns && port < 2) {
-			if (gun(p, state, port)) held |= SYS573_BUTTON1;
+		if (port < guns) {
+			bool const fires = gun(p, state, port);
+			// (Konami's GQ is reloaded by a switch on the gun, which a shot beside the screen presses here too)
+			if (p->gq && (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) || (fires && state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN)))) held |= SYS573_BUTTON2;
+			else if (fires) held |= SYS573_BUTTON1;
 			if (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_AUX_A)) held |= SYS573_BUTTON2;
 			if (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_START)) held |= SYS573_START;
 			if (state(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SELECT)) held |= SYS573_COIN;

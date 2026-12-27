@@ -1,6 +1,6 @@
 // Made by tools/mksets.py from MAME 0.289's lists. Change the tool, not this.
 
-const char* const arcTags[] = {"maincpu:rom", "mcu", "h8_response", "29f016a.31m", "29f016a.27m", "29f016a.31l", "29f016a.27l", "29f016a.31j", "29f016a.27j", "29f016a.31h", "29f016a.27h", "m48t58", "cassette:game:eeprom", "runtime", "cassette:game:id", "install", "pccard1:16mb:1l", "pccard1:16mb:1u", "pccard1:16mb:2l", "pccard1:16mb:2u", "pccard1:16mb:3l", "pccard1:16mb:3u", "pccard1:16mb:4l", "pccard1:16mb:4u", "cassette:install:eeprom", "cassette:install:id", "ds2401_id", "pccard2:32mb:1l", "pccard2:32mb:1u", "pccard2:32mb:2l", "pccard2:32mb:2u", "pccard2:32mb:3l", "pccard2:32mb:3u", "pccard2:32mb:4l", "pccard2:32mb:4u", "pccard2:32mb:5l", "pccard2:32mb:5u", "pccard2:32mb:6l", "pccard2:32mb:6u", "pccard2:32mb:7l", "pccard2:32mb:7u", "pccard2:32mb:8l", "pccard2:32mb:8u", "pccard1:32mb:1l", "pccard1:32mb:1u", "pccard1:32mb:2l", "pccard1:32mb:2u", "pccard1:32mb:3l", "pccard1:32mb:3u", "pccard1:32mb:4l", "pccard1:32mb:4u", "pccard1:32mb:5l", "pccard1:32mb:5u", "pccard1:32mb:6l", "pccard1:32mb:6u", "pccard1:32mb:7l", "pccard1:32mb:7u", "pccard1:32mb:8l", "pccard1:32mb:8u", "multisession", "install2", "bankedroms", "c76", "c352", "iomcu", "sub", "m148", "cdxa_pcb:ata:0:cdrom", "iocpu", "at28c16", "cat702_1", "upd78081", "countryrom", "audiocpu", "qsound", "cat702_2", "ym2610b:adpcma", "taito_zoom:mn10200", "taito_zoom:zsg2", "rax", "ata:0:hdd", "roms", "ymz280b", "fixedroms", "ymf", "plds", "oki", "blprot", "h83644", "ata:0:cdrom", "linkcpu", "misc", "security", "cdrom", "cdrom1", "firm", "eprom", "pccard:taitopccard1", "pccard:taitopccard2", "pccard:taitocf", "pccard:ataflash", "eeprom", "flash", "nand", "data", "nand0", "nand1", "nand2", "decrypter:nonlinear_table", "nand3", "pdrivecpu", "nand4", "exio:nvram", "nvram", "nand5", "nand6", "nand7", "nand8", "nand9", "nand10", "nand11", "nand12", "nand13"};
+const char* const arcTags[] = {"maincpu:rom", "mcu", "h8_response", "29f016a.31m", "29f016a.27m", "29f016a.31l", "29f016a.27l", "29f016a.31j", "29f016a.27j", "29f016a.31h", "29f016a.27h", "m48t58", "cassette:game:eeprom", "runtime", "cassette:game:id", "install", "pccard1:16mb:1l", "pccard1:16mb:1u", "pccard1:16mb:2l", "pccard1:16mb:2u", "pccard1:16mb:3l", "pccard1:16mb:3u", "pccard1:16mb:4l", "pccard1:16mb:4u", "cassette:install:eeprom", "cassette:install:id", "ds2401_id", "pccard2:32mb:1l", "pccard2:32mb:1u", "pccard2:32mb:2l", "pccard2:32mb:2u", "pccard2:32mb:3l", "pccard2:32mb:3u", "pccard2:32mb:4l", "pccard2:32mb:4u", "pccard2:32mb:5l", "pccard2:32mb:5u", "pccard2:32mb:6l", "pccard2:32mb:6u", "pccard2:32mb:7l", "pccard2:32mb:7u", "pccard2:32mb:8l", "pccard2:32mb:8u", "pccard1:32mb:1l", "pccard1:32mb:1u", "pccard1:32mb:2l", "pccard1:32mb:2u", "pccard1:32mb:3l", "pccard1:32mb:3u", "pccard1:32mb:4l", "pccard1:32mb:4u", "pccard1:32mb:5l", "pccard1:32mb:5u", "pccard1:32mb:6l", "pccard1:32mb:6u", "pccard1:32mb:7l", "pccard1:32mb:7u", "pccard1:32mb:8l", "pccard1:32mb:8u", "multisession", "install2", "bankedroms", "c76", "c352", "iomcu", "sub", "m148", "cdxa_pcb:ata:0:cdrom", "iocpu", "at28c16", "cat702_1", "upd78081", "countryrom", "audiocpu", "qsound", "cat702_2", "ym2610b:adpcma", "taito_zoom:mn10200", "taito_zoom:zsg2", "rax", "ata:0:hdd", "roms", "ymz280b", "fixedroms", "ymf", "plds", "oki", "blprot", "h83644", "ata:0:cdrom", "linkcpu", "misc", "security", "cdrom", "cdrom1", "firm", "eprom", "pccard:taitopccard1", "pccard:taitopccard2", "pccard:taitocf", "pccard:ataflash", "eeprom", "flash", "nand", "data", "nand0", "nand1", "nand2", "decrypter:nonlinear_table", "nand3", "pdrivecpu", "nand4", "exio:nvram", "nvram", "nand5", "nand6", "nand7", "nand8", "nand9", "nand10", "nand11", "nand12", "nand13", "soundcpu", "k054539", "harddisk"};
 
 const struct ArcRom arcRoms[] = {
 	{0x11812ef8, 0x2e07fa2b, 0x0000000, 0x0080000, 0x0080000, ARC_ROM_LOAD, 1, 0, 0, 1},
@@ -2209,6 +2209,10 @@ const struct ArcRom arcRoms[] = {
 	{0x8158e228, 0x2d60e0f1, 0x0000000, 0x2100000, 0x2100000, ARC_ROM_LOAD, 1, 0, 0, 0},
 	{0xab84f5fd, 0xbddffd60, 0x0000000, 0x2100000, 0x2100000, ARC_ROM_LOAD, 1, 0, 0, 0},
 	{0x2a084db7, 0xf695f743, 0x0000000, 0x2100000, 0x2100000, ARC_ROM_LOAD, 1, 0, 0, 0},
+	{0x84fc2613, 0xdc3444ff, 0x0000000, 0x0080000, 0x0080000, ARC_ROM_LOAD, 2, 0, ARC_ROM_SWAP, 0},
+	{0x2169c3c4, 0x374f334e, 0x0000000, 0x0080000, 0x0080000, ARC_ROM_LOAD, 1, 0, 0, 0},
+	{0xaab391b1, 0x5e4a51d1, 0x0000000, 0x0080000, 0x0080000, ARC_ROM_LOAD, 1, 0, 0, 0},
+	{0x67cb1418, 0x0000027d, 0x0000000, 0x0000000, 0x0000000, ARC_ROM_DISC, 1, 0, 0, 0},
 };
 
 const struct ArcRegion arcRegions[] = {
@@ -5246,6 +5250,10 @@ const struct ArcRegion arcRegions[] = {
 	{0x2100000, 2204, 1, 111, 0, 0},
 	{0x2100000, 2205, 1, 114, 0, 0},
 	{0x000157, 2199, 1, 85, 0, 1},
+	{0x080000, 2206, 1, 123, 0, 0},
+	{0x080000, 2207, 1, 124, 0, 0},
+	{0x080000, 2208, 1, 0, 0, 0},
+	{0x000000, 2209, 1, 125, 0, 0},
 };
 
 const char* const arcStrings[] = {
@@ -5868,7 +5876,25 @@ const char* const arcStrings[] = {
 	"Safety Sensor",
 	"Human Sensor 1",
 	"Human Sensor 2",
-	"Human Sensor 3"
+	"Human Sensor 3",
+	"GUNX3",
+	"GUNY3",
+	"P1_P2",
+	"P3_SERVICE",
+	"Stereo",
+	"Mono",
+	"Endless",
+	"6st End",
+	"Stage Set",
+	"Mirror",
+	"Woofer",
+	"2",
+	"3",
+	"Number of Players",
+	"Common",
+	"Independent",
+	"Coin Mechanism (2p only)",
+	"420uaa04"
 };
 
 const struct ArcSetting arcSettings[] = {
@@ -5910,6 +5936,18 @@ const struct ArcSetting arcSettings[] = {
 	{0x6e, 555},
 	{0x00, 567},
 	{0x01, 554},
+	{0x01, 624},
+	{0x00, 625},
+	{0x02, 626},
+	{0x00, 627},
+	{0x04, 360},
+	{0x00, 359},
+	{0x08, 360},
+	{0x00, 359},
+	{0x00, 631},
+	{0x10, 632},
+	{0x20, 634},
+	{0x00, 635},
 };
 
 const struct ArcField arcFields[] = {
@@ -7483,6 +7521,53 @@ const struct ArcField arcFields[] = {
 	{0x8000000, 0x8000000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
 	{0x10000000, 0x10000000, 0, 0, 0, ARC_FIELD_COIN, 1, 2},
 	{0x20000000, 0x20000000, 0, 0, 0, ARC_FIELD_COIN, 0, 1},
+	{0x01ff, 0x011d, 0, 0, 0, ARC_FIELD_GUN_X, 0, 0},
+	{0x00ff, 0x0078, 0, 0, 0, ARC_FIELD_GUN_Y, 0, 0},
+	{0x01ff, 0x011d, 0, 0, 0, ARC_FIELD_GUN_X, 1, 0},
+	{0x00ff, 0x0078, 0, 0, 0, ARC_FIELD_GUN_Y, 1, 0},
+	{0x01ff, 0x011d, 0, 0, 0, ARC_FIELD_GUN_X, 2, 0},
+	{0x00ff, 0x0078, 0, 0, 0, ARC_FIELD_GUN_Y, 2, 0},
+	{0x0001, 0x0001, 0, 0, 0, ARC_FIELD_COIN, 0, 1},
+	{0x0002, 0x0002, 0, 0, 0, ARC_FIELD_START, 0, 1},
+	{0x0004, 0x0004, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0008, 0x0008, 0, 0, 0, ARC_FIELD_BUTTON, 0, 1},
+	{0x0010, 0x0010, 0, 0, 0, ARC_FIELD_BUTTON, 0, 2},
+	{0x0020, 0x0020, 0, 0, 0, ARC_FIELD_SERVICE, 0, 1},
+	{0x0040, 0x0040, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0080, 0x0080, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x10000, 0x10000, 0, 0, 0, ARC_FIELD_COIN, 1, 2},
+	{0x20000, 0x20000, 0, 0, 0, ARC_FIELD_START, 1, 2},
+	{0x40000, 0x40000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x80000, 0x80000, 0, 0, 0, ARC_FIELD_BUTTON, 1, 1},
+	{0x100000, 0x100000, 0, 0, 0, ARC_FIELD_BUTTON, 1, 2},
+	{0x200000, 0x200000, 0, 0, 0, ARC_FIELD_SERVICE, 0, 2},
+	{0x400000, 0x400000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x800000, 0x800000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0001, 0x0001, 0, 0, 0, ARC_FIELD_COIN, 2, 3},
+	{0x0002, 0x0002, 0, 0, 0, ARC_FIELD_START, 2, 3},
+	{0x0004, 0x0004, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0008, 0x0008, 0, 0, 0, ARC_FIELD_BUTTON, 2, 1},
+	{0x0010, 0x0010, 0, 0, 0, ARC_FIELD_BUTTON, 2, 2},
+	{0x0020, 0x0020, 0, 0, 0, ARC_FIELD_SERVICE, 0, 3},
+	{0x0040, 0x0040, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0080, 0x0080, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x10000, 0x10000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x20000, 0x20000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x40000, 0x40000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x80000, 0x80000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x100000, 0x100000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x200000, 0x200000, 0, 0, 0, ARC_FIELD_TEST, 0, 0},
+	{0x400000, 0x400000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x800000, 0x800000, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0001, 0x0001, 624, 38, 2, ARC_FIELD_DIP, 0, 0},
+	{0x0002, 0x0000, 628, 40, 2, ARC_FIELD_DIP, 0, 0},
+	{0x0004, 0x0004, 629, 42, 2, ARC_FIELD_DIP, 0, 0},
+	{0x0008, 0x0008, 630, 44, 2, ARC_FIELD_DIP, 0, 0},
+	{0x0010, 0x0010, 633, 46, 2, ARC_FIELD_DIP, 0, 0},
+	{0x0020, 0x0020, 636, 48, 2, ARC_FIELD_DIP, 0, 0},
+	{0x0040, 0x0040, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x0080, 0x0080, 0, 0, 0, ARC_FIELD_FIXED, 0, 0},
+	{0x10000, 0x0000, 0, 0, 0, ARC_FIELD_DEVICE, 0, 0},
 };
 
 const struct ArcPort arcPorts[] = {
@@ -8423,6 +8508,16 @@ const struct ArcPort arcPorts[] = {
 	{14, 1555, 15},
 	{536, 0, 1},
 	{537, 0, 1},
+	{503, 1570, 1},
+	{504, 1571, 1},
+	{505, 1572, 1},
+	{506, 1573, 1},
+	{620, 1574, 1},
+	{621, 1575, 1},
+	{622, 1576, 16},
+	{623, 1592, 16},
+	{289, 1608, 9},
+	{493, 1153, 3},
 };
 
 const struct ArcInputList arcInputs[] = {
@@ -8514,6 +8609,7 @@ const struct ArcInputList arcInputs[] = {
 	{923, 5},
 	{928, 5},
 	{933, 4},
+	{937, 10},
 };
 
 const struct ArcSet arcSets[] = {
@@ -9003,6 +9099,7 @@ const struct ArcSet arcSets[] = {
 	{"squizchs", "Namco", "ns10_squizchs", "memn_driver_init", 3003, -1, 2003, 86, ARC_BOARD_NAMCOS10, 15, 0, 0, 0},
 	{"ippo", "Taito", "ns10_ippo", "memn_driver_init", 3018, -1, 2001, 87, ARC_BOARD_NAMCOS10, 8, 0, ARC_SET_NOT_WORKING, 0},
 	{"ippo2", "Taito", "ns10_ippo2", "memn_driver_init", 3026, -1, 2002, 87, ARC_BOARD_NAMCOS10, 8, 0, ARC_SET_NOT_WORKING, 0},
+	{"cryptklr", "Konami", "konamigq", "", 3034, -1, 1995, 88, ARC_BOARD_KONAMIGQ, 4, 0, 0, 0},
 };
 
-const int arcSetCount = 486;
+const int arcSetCount = 487;

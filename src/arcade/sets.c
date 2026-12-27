@@ -105,7 +105,7 @@ static int discPlace(const struct ArcRegion* region) {
 	if (!strncmp(arcTags[region->tag], "pccard:", 7)) {
 		return 0;  // (a G-NET's card)
 	}
-	return !strcmp(arcTags[region->tag], "ata:0:hdd") ? ARC_DISCS - 1 : -1;  // (a hard disk is all its board has)
+	return !strcmp(arcTags[region->tag], "ata:0:hdd") || !strcmp(arcTags[region->tag], "harddisk") ? ARC_DISCS - 1 : -1;  // (a hard disk is all its board has)
 }
 
 static bool isDisc(const char* path) {
