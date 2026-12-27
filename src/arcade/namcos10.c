@@ -319,7 +319,8 @@ static uint8_t h8In(enum H8Port port) {
 	case H8_P4: return (uint8_t) (~e->outB >> 6 & 3);  // the flaps' sensors
 	case H8_P7: return (uint8_t) namcoPort("MGEXIO_SENSOR", 0xFF, s->held, 0);
 	case H8_PA: {
-		uint8_t v = 0x8F;
+		uint8_t v = 0x0F;
+		if (now / (SECOND / 2) & 1) v |= 0x80;  // the pusher's motor always turns: its cam opens and closes a switch
 		for (int i = 0; i < 2; i++) if (e->coinAt[i]) {  // a coin goes by one sensor and then the other
 			int64_t const since = now - e->coinAt[i];
 			if (since >= 2 * COIN_PART) e->coinAt[i] = 0;
@@ -353,7 +354,7 @@ static void extraTo(struct Psx* p) {
 	} else {
 		if (!e->alive) {
 			e->alive = true;
-			h8Power(&e->h8, H8_3007);
+			h8Power(&e->h8, H8_3007_SMALL);
 		}
 		h8Run(&e->h8, &s->h8Bus, (p->cycles - e->at) * 64 / 147);
 	}
@@ -362,6 +363,7 @@ static void extraSwitch(struct Psx* p, uint16_t v) {
 	struct Sys10* const s = p->sys10;
 	struct Extra* const e = &s->extra;
 	bool const on = v & 1, was = e->control & 1;
+	if (s->io == NS10_MGEXIO && on && was && e->alive && ((e->control ^ v) & 2)) h8Interrupt(&e->h8, 0, !(v & 2));  // (some games ask it now and then whether it still runs)
 	e->control = v;
 	if (on == was) return;
 	e->runs = on;
@@ -776,7 +778,7 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 	s->mcuBus = (struct Tmp95Bus) { .ram = s->extra.ram, .low = s->extra.low, .analog = mcuAnalog };
 	s->rolls = !strcmp(machine, "ns10_nflclsfb");
 	if (s->rolls) s->mcuBus.send = ballsSent, s->mcuBus.receive = ballsAnswer;
-	s->h8Bus = (struct H8Bus) { .rom = s->extra.ram, .romMask = EXTRA_RAM - 1, .read = h8Read, .write = h8Write, .in = h8In, .out = h8Out };
+	s->h8Bus = (struct H8Bus) { .rom = s->extra.ram, .romMask = EXTRA_RAM - 1, .written = true, .read = h8Read, .write = h8Write, .in = h8In, .out = h8Out };
 	const struct ArcMemory* const kept = arcMemory("exio:nvram");
 	if (kept) memcpy(s->extra.ram, kept->data, kept->size < EXTRA_RAM ? kept->size : EXTRA_RAM);
 	owner = p;
@@ -886,7 +888,7 @@ void sys10State(struct Psx* p, struct SaveState* s) {
 	int64_t const most = p->cycles - e->at > 0 ? p->cycles - e->at : 0;
 	if (e->runs && b->io == NS10_EXIO) e->mcu.clock = stateClamp(e->mcu.clock, most * 32 / 49 - SECOND, most * 32 / 49 + 4096);
 	tmp95Loaded(&e->mcu, &b->mcuBus);
-	if (b->io == NS10_MGEXIO && e->alive) h8Loaded(&e->h8, H8_3007);
+	if (b->io == NS10_MGEXIO && e->alive) h8Loaded(&e->h8, H8_3007_SMALL);
 	b->nameBit &= 7;
 	if (b->nameByte > 32) b->nameByte = 32;
 	if (b->i2cBit > 8) b->i2cBit = 0;
