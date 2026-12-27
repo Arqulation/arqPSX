@@ -154,7 +154,7 @@ if(ARQ_PSX_APP)
 		set(APP_VULKAN_ARGS VULKAN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/deps/vulkan/include)
 	endif()
 	arqulators_app(arq_psx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
-		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		SOURCES libretro/libretro.c libretro/arcade.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
 		LIBS arq_psx arqulators-libretro ${APP_VULKAN_ARGS})
 	target_compile_definitions(arq_psx-app PRIVATE ARQ_PSX_ARCHIVES)
 	set_target_properties(arq_psx-app PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
