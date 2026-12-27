@@ -64,8 +64,9 @@ or the left stick in its place. The bowling game's lane isn't emulated, so it wa
 Namco's System 12 runs from the set's zip (and its parent's, where the set needs it), and keeps its settings the
 same way. Its H8/3002 and sound chip are Arqulators' shared ones, after MAME's; the rest is arqPSX's own. The brake is
 L2; the sniper games' rifle aims as a light gun does, with the sensor at its scope on a button. The kart game runs
-as a cabinet by itself. Not emulated: the boards with a CD-ROM drive (`truckk`, `ujlnow`), those with a JVS
-controls board (`technodr`, `aplarail`), and the one with 16 MB of RAM (`sws2001`). Two early versions,
+as a cabinet by itself. `truckk` and `ujlnow` have a board with a CD-ROM drive, whose CHD goes in a folder of the set's name beside the
+zip; `truckk` shows colour bars for half a minute while it tries its controls. `technodr` and `aplarail` have their controls on a serial line: the
+first is a wheel, a pedal (R2) and a brake (L2), the second a lever, the left stick, pulled towards you to go. Two early versions,
 `tektagtja3` and `tektagtjb`, stop as they start.
 
 Sony's ZN-1 and ZN-2 boards run with Tecmo's, Capcom's, Taito's, Raizing's, Atlus's, Video System's, Acclaim's and Atari's ROM boards, from the set's zip with its parent's
@@ -114,7 +115,11 @@ L, R and Y pick teams and plays. The games with music in MP3 (`g13jnr`, `nicetsu
 scrambled is after MAME's BSD-licensed code (by Andreas Naive, smf and windyfairy), its keys included; the rest is arqPSX's own, from MAME's
 descriptions, with Arqulators' shared TLCS-900 and H8. What doesn't play there: `kd2001`, `slotouji` and `gegemdb` (nobody knows yet how they're
 scrambled), the drum games without their CD-ROM's CHD, in a folder of the set's name beside the zip,
-and the medal games, which stop where the cabinet's motors and sensors should answer.
+`sekaikha` (a bad dump), and the `medalnt` sets, which are one player's place at a machine whose centre was never dumped.
+
+The medal games there have no field of real medals: Coin puts one in, and buttons 1 to 6 are the sensors it would fall through. The first time, most stop at
+"BACKUP MEMORY": press the test switch (R3). `puzzball`, `pacmball`, `sugorotc` and their versions then stay in a menu: choose OTHERS, BACKUP MEMORY
+INITIALIZE and YES (buttons 5 and 6 move, button 1 enters), and start the game again. It's kept in `<set>.nv`.
 
 The later drum sets need the unit that links cabinets, on the board's serial port. It has a disc of its own (the second
 CHD in MAME's list), and one cabinet with its unit is what's emulated. Where a set's unit disc was never dumped, another
