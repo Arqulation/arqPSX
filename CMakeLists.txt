@@ -75,7 +75,7 @@ add_library(arq_psx STATIC
 	src/arcade/namco.c
 	src/arcade/reader.c
 	src/arcade/sets.c
-	src/arcade/sys573.c
+	src/arcade/sys573.c src/arcade/line.c src/arcade/motion.c src/arcade/msu.c
 	src/arcade/x76.c
 )
 target_include_directories(arq_psx PUBLIC src)

@@ -6,6 +6,8 @@
 #include "arcade/atapi.h"
 #include "arcade/cartridge.h"
 #include "arcade/digital.h"
+#include "arcade/motion.h"
+#include "arcade/msu.h"
 #include "arcade/files.h"
 #include "arcade/reader.h"
 #include "arcade/sets.h"
@@ -191,11 +193,15 @@ struct Sys573 {
 	struct Stage stage[2];
 	struct Atapi drive;
 	bool driveIrq;
+	bool fromDisc, ownInstalls;      // how it starts (fitCartridge)
 	struct Cartridge cartridges[2];  // the game's, and the one it's installed with, if it has one
 	struct Cartridge* cartridge;     // the one in the slot
+	uint8_t installLock[512 + 40];   // what the second one holds when it's new
 	bool flashDirty, settingsDirty;
 	int64_t clockOff;        // how far the game has set the clock from the real time
 	struct Digital* digital;  // its sound board, when the game has one
+	struct Msu* unit;         // the box that links cabinets, on its serial port, when the game comes with that's disc
+	struct Motion* motion;    // or the fighting cabinet's sensors
 	bool log;
 };
 
@@ -282,7 +288,10 @@ static void wire(struct Sys573* s) {
 			case ARC_FIELD_DOWN2: held = SYS573_DOWN2; break;
 			case ARC_FIELD_LEFT2: held = SYS573_LEFT2; break;
 			case ARC_FIELD_RIGHT2: held = SYS573_RIGHT2; break;
-			case ARC_FIELD_BUTTON: if (f->number >= 1 && f->number <= 10) held = buttons[f->number - 1]; break;
+			case ARC_FIELD_BUTTON:
+				if (port == PORT_PADS && f->number >= 1 && f->number <= 6) held = buttons[sys573Columns[f->number - 1] - 1];
+				else if (f->number >= 1 && f->number <= 10) held = buttons[f->number - 1];
+				break;
 			case ARC_FIELD_START: held = SYS573_START; break;
 			case ARC_FIELD_COIN: held = SYS573_COIN; break;
 			case ARC_FIELD_SERVICE: held = SYS573_SERVICE; break;
@@ -312,7 +321,7 @@ static uint32_t in1(struct Psx* p, struct Sys573* s) {
 	// wired to anything known read 0, as in MAME's notes; so do the JVS port's, 19 to 21, with nothing there: 19 is whether
 	// what's on it has no address yet, 20 whether a reply waits. Empty PC card slots, 26 and 27, read 1)
 	uint32_t v = 0x1F001007;
-	if (s->cartridge != s->cartridges) v |= 8;
+	if (s->fromDisc) v |= 8;
 	for (int i = 0; i < 2; i++) if (s->card[i]) v &= ~(0x04000000u << i);
 	if (s->h8) v |= (uint32_t) (s->h8[s->h8At] & 15) << 4;
 	if (s->adc.out) v |= 0x10000;
@@ -359,6 +368,32 @@ void sys573Run(struct Psx* p) {
 	atapiRun(&s->drive, p->cycles);
 	driveMoved(p, s);
 	sys573DmaPump(p);
+	if (s->unit) msuRun(p, s->unit);
+	if (s->motion) motionRun(p, s->motion);
+}
+
+bool sys573HasLine(const struct Psx* p) {
+	return p->sys573->unit || p->sys573->motion;
+}
+
+// The front's sensors are the buttons as they lie on a pad, the top ones its shoulders; each side's two columns are
+// a direction
+static void watch(struct Sys573* s) {
+	static const uint32_t zones[8] = { SYS573_BUTTON5, SYS573_BUTTON6, SYS573_BUTTON3, SYS573_BUTTON4, SYS573_BUTTON1, SYS573_BUTTON2, SYS573_LEFT, SYS573_RIGHT };
+	uint32_t broken = 0;
+	for (int i = 0; i < 8; i++) if (s->held[0] & zones[i]) broken |= i < 6 ? 1u << i : 3u << (i * 2 - 6);
+	motionZones(s->motion, broken);
+}
+
+uint16_t sys573LineRead(struct Psx* p, unsigned reg) {
+	if (p->sys573->unit) return msuLineRead(p, p->sys573->unit, reg);
+	watch(p->sys573);
+	return motionLineRead(p, p->sys573->motion, reg);
+}
+
+void sys573LineWrite(struct Psx* p, unsigned reg, uint16_t v) {
+	if (p->sys573->unit) msuLineWrite(p, p->sys573->unit, reg, v);
+	else motionLineWrite(p, p->sys573->motion, reg, v);
 }
 
 bool sys573Cartridge(const struct Psx* p) {
@@ -368,6 +403,7 @@ bool sys573Cartridge(const struct Psx* p) {
 void sys573Audio(struct Psx* p, int16_t* samples, int n) {
 	atapiAudio(&p->sys573->drive, samples, n);
 	if (p->sys573->digital) digitalAudio(p->sys573->digital, p->cycles, samples, n);
+	if (p->sys573->unit) msuAudio(p->sys573->unit, p->cycles, samples, n);
 }
 
 // The pair of chips behind the flash window, NULL for none: the board's 16 MB, then the two cards', which repeat
@@ -576,10 +612,37 @@ static bool putDisc(struct Sys573* s, int n) {
 	s->discAt = (int8_t) n;
 	return true;
 }
+
+static uint8_t* lockPart(struct Cartridge* c, int part, size_t* n) {
+	struct X76* x = &c->x76;
+	struct Zs01* z = &c->zs01;
+	static const uint8_t sizes[6] = { 4, 8, 8, 8, 8, 0 };
+	uint8_t* const x76[6] = { x->answer, x->passWrite, x->passRead, x->passConfig, x->config, x->data };
+	uint8_t* const zs01[6] = { z->answer, z->keyCommand, z->keyData, NULL, z->config, z->data };
+	if (c->lock == LOCK_NONE) return NULL;
+	*n = part < 5 ? sizes[part] : c->lock == LOCK_X76 ? sizeof x->data : sizeof z->data;
+	return c->lock == LOCK_X76 ? x76[part] : zs01[part];
+}
+
+static void lockCopy(struct Cartridge* c, uint8_t* to) {
+	memset(to, 0, 512 + 40);
+	size_t at = 0, n;
+	for (int part = 0; part < 6; part++) {
+		const uint8_t* b = lockPart(c, part, &n);
+		if (b) memcpy(to + at, b, n), at += n;
+	}
+}
+
+// While there's nothing in flash the game starts from its disc, to put itself there, with the cartridge for that
+// in the slot. The dance conversions install with their own, then want the converted game's until they've marked it
 static void fitCartridge(struct Sys573* s) {
 	bool blank = true;
 	for (int i = 0; i < 0x1000 && blank; i++) blank = s->flash[0].data[i] == 0xFF && s->flash[1].data[i] == 0xFF;
-	s->cartridge = &s->cartridges[blank && s->cartridges[1].lock != LOCK_NONE];
+	s->fromDisc = blank && s->cartridges[1].lock != LOCK_NONE;
+	uint8_t now[sizeof s->installLock];
+	lockCopy(&s->cartridges[1], now);
+	bool const marked = memcmp(now, s->installLock, sizeof now);
+	s->cartridge = &s->cartridges[s->ownInstalls ? !blank && !marked && s->cartridges[1].lock != LOCK_NONE : s->fromDisc];
 	int const disc = blank ? 0 : arcGame.discCount - 1;
 	if (arcGame.discCount > 1 && !s->discChosen && disc != s->discAt && putDisc(s, disc)) s->drive.swapped = false;
 }
@@ -596,6 +659,8 @@ void sys573Reset(struct Psx* p) {
 	memset(s->stage, 0, sizeof s->stage);
 	ds2401Reset(&s->boardId);
 	if (s->digital) digitalReset(s->digital, p->cycles);
+	if (s->unit) msuReset(p, s->unit);
+	if (s->motion) motionReset(s->motion);
 	if (s->reader) readerReset(s->reader);
 	for (int i = 0; i < 8; i++) {
 		s->flash[i].step = s->flash[i].mode = 0;
@@ -682,6 +747,7 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 		const struct ArcMemory* id = arcMemory(i ? "cassette:install:id" : "cassette:game:id");
 		cartridgeLoad(&s->cartridges[i], lock ? lock->data : NULL, lock ? lock->size : 0, id ? id->data : NULL, id ? id->size : 0);
 	}
+	lockCopy(&s->cartridges[1], s->installLock);
 	struct Disc* disc = NULL;
 	if (arcGame.discCount && !(disc = discOpen(arcGame.discs[0]))) {
 		sys573Stop(p);
@@ -690,6 +756,7 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	}
 	atapiInit(&s->drive, disc);
 	s->discAt = disc ? 0 : -1;
+	s->ownInstalls = !strncmp(arcGame.set->name, "dsfdct", 6);
 	fitCartridge(s);
 	spuSetBoard(p);
 	s->clockBase = 978307200;  // 2001: the frontend sets the real time
@@ -728,6 +795,8 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 			return false;
 		}
 	}
+	if (*arcGame.unitDisc) s->unit = msuCreate(arcGame.unitDisc, arcGame.unitStandIn);
+	if (!strncmp(arcGame.set->name, "mrtlbeat", 8)) s->motion = motionCreate();
 	s->log = getenv("PSX_ARCLOG") != NULL;
 	s->drive.log = s->log;
 	memcpy(p->bios, bios->data, BIOS_SIZE);
@@ -746,6 +815,8 @@ void sys573Stop(struct Psx* p) {
 		free(p->sys573->card[k]);
 	}
 	digitalFree(p->sys573->digital);
+	msuFree(p->sys573->unit);
+	motionFree(p->sys573->motion);
 	readerFree(p->sys573->reader);
 	if (p->sys573->drive.disc) discClose(p->sys573->drive.disc);
 	free(p->sys573);
@@ -796,7 +867,7 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->cableOut);
 	STATE(s, b->uart);
 	STATE(s, b->coinBox);
-	uint8_t slot = b->cartridge != b->cartridges;
+	uint8_t slot = (uint8_t) (b->fromDisc | (b->cartridge == &b->cartridges[1]) << 1);
 	STATE(s, slot);
 	int8_t disc = b->discAt;
 	STATE(s, disc);
@@ -813,9 +884,12 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	for (int i = 0; i < 2; i++) cartridgeState(&b->cartridges[i], s, p->cycles);
 	atapiState(&b->drive, s, p->cycles);
 	if (b->digital) digitalState(b->digital, s, p->cycles);
+	if (b->unit) msuState(p, b->unit, s);
+	if (b->motion) motionState(p, b->motion, s);
 	if (b->reader) readerState(b->reader, s);
 	if (!s->load || !s->data) return;
-	b->cartridge = &b->cartridges[slot && b->cartridges[1].lock != LOCK_NONE];
+	b->fromDisc = (slot & 1) && b->cartridges[1].lock != LOCK_NONE;
+	b->cartridge = &b->cartridges[(slot & 2) && b->cartridges[1].lock != LOCK_NONE];
 	STATE_BOOLS(&b->adc.cs, &b->adc.clock, &b->adc.di, &b->adc.out, &b->h8Clock, &b->stage[0].clock, &b->stage[1].clock, &b->driveIrq);
 	STATE_BOOLS(&b->cableOut);
 	ds2401Loaded(&b->boardId, p->cycles);
@@ -845,16 +919,6 @@ struct Settings {
 	uint8_t locks[2][512 + 40];  // each cartridge's chip, in its dump's order
 };
 
-static uint8_t* lockPart(struct Cartridge* c, int part, size_t* n) {
-	struct X76* x = &c->x76;
-	struct Zs01* z = &c->zs01;
-	static const uint8_t sizes[6] = { 4, 8, 8, 8, 8, 0 };
-	uint8_t* const x76[6] = { x->answer, x->passWrite, x->passRead, x->passConfig, x->config, x->data };
-	uint8_t* const zs01[6] = { z->answer, z->keyCommand, z->keyData, NULL, z->config, z->data };
-	if (c->lock == LOCK_NONE) return NULL;
-	*n = part < 5 ? sizes[part] : c->lock == LOCK_X76 ? sizeof x->data : sizeof z->data;
-	return c->lock == LOCK_X76 ? x76[part] : zs01[part];
-}
 
 int64_t sys573SettingsDirty(const struct Psx* p) {
 	if (p->sys573->drive.changed) {
@@ -871,13 +935,7 @@ bool sys573SaveSettings(struct Psx* p, const char* path) {
 	snprintf(k.set, sizeof k.set, "%s", arcGame.set->name);
 	memcpy(k.nvram, s->nvram, NVRAM_SIZE);
 	memcpy(k.drive, s->drive.firmware, sizeof k.drive);
-	for (int i = 0; i < 2; i++) {
-		size_t at = 0, n;
-		for (int part = 0; part < 6; part++) {
-			const uint8_t* b = lockPart(&s->cartridges[i], part, &n);
-			if (b) memcpy(k.locks[i] + at, b, n), at += n;
-		}
-	}
+	for (int i = 0; i < 2; i++) lockCopy(&s->cartridges[i], k.locks[i]);
 	char beside[4096];
 	FILE* f = arcFileBegin(path, beside, sizeof beside);
 	if (!f || !arcFileFinish(f, fwrite(&k, sizeof k, 1, f) == 1, beside, path)) return false;

@@ -152,6 +152,8 @@ struct ArcGame {
 	// Its disc images' paths, in the order they're used: those that install it, then the one it runs with
 	char discs[ARC_DISCS][4096];
 	int discCount;
+	char unitDisc[4096];  // that of the box that links its cabinets, which has its own drive ("": none)
+	bool unitStandIn;     // it is another version's, as its own was never dumped
 };
 
 extern struct ArcGame arcGame;

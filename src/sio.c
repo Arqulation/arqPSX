@@ -816,6 +816,7 @@ uint32_t sioRead(struct Psx* p, uint32_t address, int size) {
 	struct Sio* s = &p->sio;
 	if (address >= 0x1F801050) {
 		if (p->twinkle && twinkleHasLine(p)) return twinkleLineRead(p, address & 0xE) >> (address & 1) * 8;
+		if (p->sys573 && sys573HasLine(p)) return sys573LineRead(p, address & 0xE) >> (address & 1) * 8;
 		// SIO1 (the serial port) has nothing on it: its registers just keep what's written, until a reset.
 		switch (address & 0xE) {
 		case 0x4: return p->sys573 && sys573Cartridge(p) ? 0x85 : 5;  // (a security cartridge holds its DSR line)
@@ -852,6 +853,10 @@ void sioWrite(struct Psx* p, uint32_t address, uint32_t value, int size) {
 	if (address >= 0x1F801050) {
 		if (p->twinkle && twinkleHasLine(p)) {
 			twinkleLineWrite(p, address & 0xE, value & 0xFFFF);
+			return;
+		}
+		if (p->sys573 && sys573HasLine(p)) {
+			sys573LineWrite(p, address & 0xE, value & 0xFFFF);
 			return;
 		}
 		switch (address & 0xE) {

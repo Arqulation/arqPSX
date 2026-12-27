@@ -206,6 +206,7 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 			case ARC_FIELD_COIN: id = RETRO_DEVICE_ID_JOYPAD_SELECT; name = "Coin"; break;
 			case ARC_FIELD_BUTTON:
 				if (f->number >= 1 && f->number <= 10) id = buttonIds[f->number - 1];
+				if (!strcmp(arcStrings[arcPorts[i].tag], "PADS") && f->number >= 1 && f->number <= 6) id = buttonIds[sys573Columns[f->number - 1] - 1];
 				if (arcGame.set->board == ARC_BOARD_KONAMIGQ && f->number < 3) name = f->number == 1 ? "Trigger" : "Reload";
 				break;
 			case ARC_FIELD_PADDLE: device = RETRO_DEVICE_ANALOG; id = RETRO_DEVICE_ID_ANALOG_X; name = "Wheel"; break;
@@ -234,6 +235,16 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Turntable Left" };
 				list[n++] = (struct retro_input_descriptor) { f->player, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Turntable Right" };
 			}
+		}
+	}
+	if (!strncmp(arcGame.set->name, "mrtlbeat", 8)) {  // (its sensors, which MAME has no inputs for)
+		static const char* const zones[8] = { "Top Left", "Middle Left", "Bottom Left", "Top Right", "Middle Right", "Bottom Right", "Left Side", "Right Side" };
+		for (int z = 0; z < 8; z++) {
+			unsigned const id = z < 6 ? buttonIds[sys573Columns[z] - 1] : z == 6 ? RETRO_DEVICE_ID_JOYPAD_LEFT : RETRO_DEVICE_ID_JOYPAD_RIGHT;
+			int at = 0;
+			while (at < n && (list[at].port || list[at].device != RETRO_DEVICE_JOYPAD || list[at].id != id)) at++;
+			list[at] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, id, zones[z] };
+			if (at == n) n++;
 		}
 	}
 	if (!strcmp(arcGame.set->machine, "kdeadeye")) for (unsigned port = 0; port < 2; port++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Reload" };

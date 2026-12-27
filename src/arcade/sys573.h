@@ -64,7 +64,15 @@ void sys573Run(struct Psx* p);
 void sys573DmaPump(struct Psx* p);
 // Whether there's a security cartridge in the slot
 bool sys573Cartridge(const struct Psx* p);
+// The console's serial port, when a unit is on it (msu.h, motion.h): `reg` from 0 to 0xE
+bool sys573HasLine(const struct Psx* p);
+uint16_t sys573LineRead(struct Psx* p, unsigned reg);
+void sys573LineWrite(struct Psx* p, unsigned reg, uint16_t v);
 // Adds the drive's sound to n samples
 void sys573Audio(struct Psx* p, int16_t* samples, int n);
+
+// The buttons for six pads or sensors in two columns, as they lie on a pad: the top ones its shoulders. The left
+// column's from the top, then the right's
+static const uint8_t sys573Columns[6] = { 5, 3, 1, 6, 4, 2 };
 
 #endif

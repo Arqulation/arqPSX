@@ -162,6 +162,29 @@ static bool findDisc(const struct ArcSet* set, const struct ArcRom* rom, char* p
 	return false;
 }
 
+// The linking box's disc. One that was never dumped is stood in for by that of another version of the same game
+static bool findUnitDisc(const struct ArcSet* set, const struct ArcRom* rom, char* path, size_t size) {
+	if (findDisc(set, rom, path, size)) {
+		return true;
+	}
+	// (the first version's own parent is the board's BIOS)
+	int const self = (int) (set - arcSets), family = set->parent >= 0 && arcSets[set->parent].parent >= 0 ? set->parent : self;
+	for (int i = 0; !rom->crc && i < arcSetCount; i++) {
+		if (i == self || (i != family && arcSets[i].parent != family)) {
+			continue;
+		}
+		for (unsigned r = 0; r < arcSets[i].regions; r++) {
+			const struct ArcRegion* const region = &arcRegions[arcSets[i].firstRegion + r];
+			if (region->count && !strcmp(arcTags[region->tag], "multisession") && arcRoms[region->first].crc
+			 && findDisc(&arcSets[i], &arcRoms[region->first], path, size)) {
+				arcGame.unitStandIn = true;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static int root(const struct ArcSet* set) {
 	while (set->parent >= 0) {
 		set = &arcSets[set->parent];
@@ -406,6 +429,9 @@ bool arcGameLoad(const struct ArcSet* set, const char* path, const char* systemF
 			const char* const disc = arcStrings[arcRoms[region->first].name];
 			char found[4096];
 			int const place = discPlace(region);
+			if (!strcmp(arcTags[region->tag], "multisession") && findUnitDisc(set, &arcRoms[region->first], found, sizeof(found))) {
+				snprintf(arcGame.unitDisc, sizeof(arcGame.unitDisc), "%s", found);
+			}
 			if (place < 0) {
 				continue;
 			}
