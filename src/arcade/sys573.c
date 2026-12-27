@@ -170,6 +170,9 @@ struct Sys573 {
 	struct Reader* reader;  // the players' memory cards' (NULL: none)
 	int8_t discAt;          // in arcGame.discs, -1 for none
 	bool discChosen;        // the player has changed it, so it's no longer done for them
+	bool hasKaraoke;        // the karaoke cabinet's board: its number, a serial port to a PC with nobody on it, a coin box
+	uint8_t uart[2][8];     // that port's two halves' registers, as written
+	uint16_t coinBox;
 	bool hasKick, hasGun;   // the kicking game's three rows of beams; the gun game's gun and its motors
 	struct Ds2401 boardId;  // the number of the board either is on
 	uint8_t shutter;        // the gun game's tank shutter: 0 shut to 100 open
@@ -377,6 +380,18 @@ static struct Flash* flashAt(struct Sys573* s, uint32_t a, uint32_t* o) {
 	return &s->card[slot][(at >> 22 & 15) << 1 & (uint32_t) (s->cardChips[slot] - 1)];
 }
 
+// Half of a PC16552 with nothing on its line: always ready to send, never anything received
+static uint8_t uartRead(const uint8_t* r, int n) {
+	bool const divisor = r[3] & 0x80;
+	switch (n) {
+	case 0: case 1: return divisor ? 0 : n ? r[1] & 0x0F : 0;
+	case 2: return (r[1] & 2 ? 2 : 1) | (r[2] & 1 ? 0xC0 : 0);
+	case 5: return 0x60;
+	case 6: return r[4] & 0x10 ? (uint8_t) ((r[4] & 3) << 4 | (r[4] & 12) << 4) : 0;
+	default: return r[n];
+	}
+}
+
 static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 	if (a < 0x1F400000) {
 		uint32_t o;
@@ -414,6 +429,15 @@ static uint16_t readInner(struct Psx* p, struct Sys573* s, uint32_t a) {
 		switch (a & 0xFE) {  // (how the gun's aim is read isn't known: it's held at the middle)
 			case 0x80: return 0x2F | (ds2401Read(&s->boardId, p->cycles) ? 0x80 : 0);
 			case 0x88: return pressed(s, PORT_GUNSAFE) ? 0 : 0x80;
+		}
+		return 0;
+	}
+	if (s->hasKaraoke && a >= 0x1F640000 && a < 0x1F640100) {
+		if ((a & 0xE0) == 0x80 && (a & 0x10)) return uartRead(s->uart[0], a >> 1 & 7);
+		if ((a & 0xF0) == 0xA0) return uartRead(s->uart[1], a >> 1 & 7);
+		switch (a & 0xFE) {
+			case 0xE0: return ds2401Read(&s->boardId, p->cycles);
+			case 0xF8: return s->coinBox;
 		}
 		return 0;
 	}
@@ -470,6 +494,14 @@ void sys573Write(struct Psx* p, uint32_t a, uint16_t v, uint16_t mask) {
 		padsMove(p, s);
 		int const half = a >> 3 & 1;
 		for (int i = 0; i < (half ? 2 : 4); i++) s->padMotor[motors[half][i].pad] = (int8_t) ((v >> motors[half][i].out & 1) - (v >> motors[half][i].in & 1));
+	} else if (s->hasKaraoke && a >= 0x1F640000 && a < 0x1F640100) {
+		int const o = (int) (a & 0xFE);  // (its other places are lamps and the choice of picture)
+		if (o >= 0x90 && o < 0xB0) {
+			uint8_t* u = s->uart[o >= 0xA0];
+			int const n = o >> 1 & 7;
+			if (n > 1 || !(u[3] & 0x80)) u[n] = (uint8_t) v;
+		} else if (o == 0xE0) ds2401Write(&s->boardId, p->cycles, v & 1);
+		else if (o == 0xF8) s->coinBox = v;
 	} else if (s->hasKick && a == 0x1F6400C0) {
 		ds2401Write(&s->boardId, p->cycles, !(v & 0x8000));
 	} else if (s->hasGun && a == 0x1F640098) {
@@ -667,6 +699,12 @@ bool sys573Start(struct Psx* p, char* problem, size_t size) {
 	wire(s);
 	s->hasStage = !strcmp(arcGame.set->init, "ddr");
 	s->solo = !strcmp(arcGame.set->machine, "ddrs2k") || !strcmp(arcGame.set->machine, "ddr4ms") || !strcmp(arcGame.set->machine, "ddrsbm");
+	s->hasKaraoke = !strcmp(arcGame.set->machine, "ddrk");
+	if (s->hasKaraoke) {
+		uint8_t* number = arcChipFile("k573kara", 0x2B977F4D, 8);
+		if (number) memcpy(s->boardId.id, number, 8);
+		free(number);
+	}
 	s->hasKick = !strcmp(arcGame.set->machine, "kicknkick");
 	s->hasGun = !strcmp(arcGame.set->machine, "gunmania");
 	const struct ArcMemory* boardId = arcMemory("ds2401_id");
@@ -756,6 +794,8 @@ void sys573State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->boardId);
 	STATE(s, b->shutter);
 	STATE(s, b->cableOut);
+	STATE(s, b->uart);
+	STATE(s, b->coinBox);
 	uint8_t slot = b->cartridge != b->cartridges;
 	STATE(s, slot);
 	int8_t disc = b->discAt;
