@@ -83,9 +83,13 @@ static void timer16(int n, unsigned at, unsigned mode, unsigned vector, const un
 	}
 }
 
-// The clocks a byte takes on the first serial line, with its start and stop bits: by its own rate generator
+// The serial line's registers and interrupts: the first's, or the second's
+enum { SC1BUF = 0x54, BR1CR = 0x57, V_RX1 = 0x68, V_TX1 = 0x6C };
+#define LINE_BUF (wires->second ? SC1BUF : SC0BUF)
+
+// The clocks a byte takes on the serial line, with its start and stop bits: by its own rate generator
 static uint32_t byteTime(void) {
-	uint8_t const rate = chip->reg[BR0CR];
+	uint8_t const rate = chip->reg[wires->second ? BR1CR : BR0CR];
 	uint32_t const divides = rate & 15 ? rate & 15 : 16;
 	return (4u << (rate >> 4 & 3) * 2) * divides * 16 * 10;
 }
@@ -98,7 +102,7 @@ static void serial(uint32_t clocks) {
 		if (chip->receives > clocks) chip->receives -= clocks;
 		else {
 			chip->received = (uint8_t) chip->comes;
-			ask(V_RX0);
+			ask(wires->second ? V_RX1 : V_RX0);
 			nextComes();
 		}
 	}
@@ -106,8 +110,8 @@ static void serial(uint32_t clocks) {
 		if (chip->sends > clocks) chip->sends -= clocks;
 		else {
 			chip->sends = 0;
-			wires->send(chip->reg[SC0BUF]);
-			ask(V_TX0);
+			wires->send(chip->reg[LINE_BUF]);
+			ask(wires->second ? V_TX1 : V_TX0);
 			if (!chip->receives) nextComes();
 		}
 	}
@@ -202,7 +206,7 @@ static uint8_t registerRead(unsigned a) {
 	}
 	if ((wires->in && a == TMP95_PB) || (a >= ADREG && a < ADMOD && chip->reg[ADMOD] & 0x80)) acted = true;
 	if (wires->in && (a == TMP95_P7 || a == TMP95_PA || a == TMP95_PB)) return wires->in(a);
-	return a == SC0BUF && wires->send ? chip->received : chip->reg[a];
+	return a == LINE_BUF && wires->send ? chip->received : chip->reg[a];
 }
 static void registerSet(unsigned a, uint8_t v) {
 	if (a == TRUN) {
@@ -221,8 +225,13 @@ static void registerSet(unsigned a, uint8_t v) {
 	if (a >= INTE && a < INTE_END) {
 		for (int i = 0; i < 2; i++) if (!(v & (i ? 0x80 : 0x08))) chip->asked &= ~((uint64_t) 1 << sources[a - INTE][i] / 4);
 	}
+	if ((a == T4MOD || a == T5MOD) && !(v & 0x20)) {  // a 0 in CAPIN takes the count into the first capture register
+		unsigned const to = a == T4MOD ? 0x34 : 0x44, n = a == T4MOD ? 4 : 5;
+		chip->reg[to] = (uint8_t) chip->count[n], chip->reg[to + 1] = (uint8_t) (chip->count[n] >> 8);
+		v |= 0x20;  // (it reads as 1)
+	}
 	chip->reg[a] = v;
-	if (a == SC0BUF && wires->send) chip->sends = byteTime();
+	if (a == LINE_BUF && wires->send) chip->sends = byteTime();
 	if (wires->out && (a == TMP95_P7 || a == TMP95_PA)) wires->out(a, v);
 }
 

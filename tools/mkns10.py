@@ -65,6 +65,10 @@ OWN = {
 }
 
 
+# Input boards MAME leaves out: kd2001 talks to its pad's motor board over JVS through the EXIO board's processor
+IO = {"kd2001": "exio"}
+
+
 def c_code(body):
 	body = body.replace("previous_cipherwords", "c").replace("previous_plainwords", "p").replace("previous_masks", "m")
 	body = re.sub(r"\b(uint64_t|u64)\b", "uint64_t", body).replace("gf2_reduce", "odd").replace("constexpr", "static const")
@@ -82,6 +86,8 @@ for name, body in functions.items():
 	assert sorted(order) == list(range(16)), name
 	chips = re.search(r"namcos10_nand_(\w+)\(config, (\d+)\)", body)
 	io = re.search(r"namcos10_(exio|mgexio|exfinalio)\(config\)", body)
+	if name in IO:
+		io = (None, IO[name])
 	masks = [int(x, 16) for x in re.findall(r"\b0x([0-9a-f]{16})ULL", body.split("[] (uint", 2)[1] if "DECRYPTER" in body else "")]
 	kind, constant, formula, start = "PLAIN", 0, "NULL", "NULL"
 	if "NONLINEAR" in body:

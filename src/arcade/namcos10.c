@@ -6,6 +6,7 @@
 #include "arcade/atapi.h"
 #include "arcade/files.h"
 #include "arcade/flash.h"
+#include "arcade/jvs.h"
 #include "arcade/namco.h"
 #include "arcade/ns10crypt.h"
 #include "arcade/ns10mp3.h"
@@ -118,6 +119,7 @@ struct Sys10 {
 	bool punches;            // a boxing game, with the pad below
 	struct PunchPad pad;
 	bool rolls;              // the football game, with the balls below
+	struct Jvs* jvs;         // the boards on the input board's JVS line, for the game that has them
 	struct Balls balls;
 };
 
@@ -254,6 +256,12 @@ static void ballsSent(uint8_t v) {
 		b->answer[BALL_PACKET - 1] = sum;
 	}
 	b->left = BALL_PACKET;
+}
+static void jvsSentByte(uint8_t v) {
+	jvsByte(owner->sys10->jvs, v);
+}
+static uint16_t jvsAnswer(void) {
+	return jvsTake(owner->sys10->jvs);
 }
 static uint16_t ballsAnswer(void) {
 	struct Balls* const b = &owner->sys10->balls;
@@ -464,6 +472,7 @@ static uint16_t half(uint32_t v, uint32_t a) {
 static uint16_t extraRead(struct Psx* p, uint32_t a) {
 	struct Sys10* const s = p->sys10;
 	uint32_t const at = a & 0x1FFFFC;
+	{ static int lg = -1; if (lg < 0) lg = getenv("PSX_SIOLOG") != NULL; if (lg) fprintf(stderr, "extra: read %08x at %08x\n", a, p->cpu.pc); }
 	if (s->io == NS10_NO_IO || s->io == NS10_EXFINAL) return 0;
 	if (a < 0x1FE10000) {
 		extraTo(p);
@@ -489,6 +498,7 @@ static uint16_t extraRead(struct Psx* p, uint32_t a) {
 }
 static void extraWrite(struct Psx* p, uint32_t a, uint16_t v) {
 	struct Sys10* const s = p->sys10;
+	{ static int lg = -1; if (lg < 0) lg = getenv("PSX_SIOLOG") != NULL; if (lg) fprintf(stderr, "extra: write %08x = %04x at %08x\n", a, v, p->cpu.pc); }
 	extraTo(p);
 	if (a < 0x1FE10000) {
 		uint8_t* const to = &s->extra.ram[(a & 0xFFFF) >> 1];
@@ -703,6 +713,7 @@ bool sys10Expired(const struct Psx* p) {
 	return p->sys10->fedAt && p->cycles - p->sys10->fedAt > WATCHDOG_TIME;
 }
 void sys10Reset(struct Psx* p) {
+	if (p->sys10->jvs) jvsReset(p->sys10->jvs);
 	struct Sys10* const s = p->sys10;
 	atapiReset(&s->drive);
 	memset(s->nand, 0, sizeof s->nand);
@@ -785,6 +796,13 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 	s->mcuBus = (struct Tmp95Bus) { .ram = s->extra.ram, .low = s->extra.low, .analog = mcuAnalog };
 	s->rolls = !strcmp(machine, "ns10_nflclsfb");
 	if (s->rolls) s->mcuBus.send = ballsSent, s->mcuBus.receive = ballsAnswer;
+	if (!strcmp(machine, "ns10_kd2001")) {
+		s->jvs = calloc(1, sizeof *s->jvs);
+		if (!s->jvs) goto fail;
+		s->jvs->names[0] = "namco ltd.;P-DRIVE PCB;ver1.00;Stepping Motor Driver";
+		s->jvs->log = getenv("PSX_ARCLOG") != NULL;
+		s->mcuBus.send = jvsSentByte, s->mcuBus.receive = jvsAnswer, s->mcuBus.second = true;
+	}
 	s->h8Bus = (struct H8Bus) { .rom = s->extra.ram, .romMask = EXTRA_RAM - 1, .written = true, .read = h8Read, .write = h8Write, .in = h8In, .out = h8Out };
 	const struct ArcMemory* const kept = arcMemory("exio:nvram");
 	if (kept) memcpy(s->extra.ram, kept->data, kept->size < EXTRA_RAM ? kept->size : EXTRA_RAM);
@@ -816,6 +834,7 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 	return true;
 fail:
 	free(rom);
+	if (s) free(s->jvs);
 	free(s);
 	return false;
 }
@@ -824,6 +843,7 @@ void sys10Stop(struct Psx* p) {
 	spuSetBoard(NULL);
 	if (p->sys10->drive.disc) discClose(p->sys10->drive.disc);
 	ns10Mp3Free(p->sys10->mp3);
+	free(p->sys10->jvs);
 	free(p->sys10);
 	p->sys10 = NULL;
 	p->board = p->boardHigh = p->boardTop = false;
@@ -860,6 +880,10 @@ void sys10State(struct Psx* p, struct SaveState* s) {
 		if (b->balls.left > BALL_PACKET) b->balls.left = 0;
 		b->pad.at = b->pad.at < 0 ? 0 : b->pad.at > PAD_TOP ? PAD_TOP : b->pad.at;
 		b->pad.movedAt = stateClamp(b->pad.movedAt, 0, p->cycles);
+	}
+	if (b->jvs) {
+		jvsState(b->jvs, s);
+		if (s->load && s->data) jvsLoaded(b->jvs, 0);
 	}
 	STATE(s, b->i2cBit);
 	STATE(s, b->i2cClock);

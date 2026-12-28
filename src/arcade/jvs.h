@@ -33,6 +33,9 @@ struct Jvs {
 void jvsReset(struct Jvs* j);
 void jvsSent(struct Jvs* j, int64_t now, bool level);  // a bit from the processor
 bool jvsBit(struct Jvs* j);                            // the answer's next one, at `next`
+// Byte by byte, for a processor whose serial port does the bits: a byte from it, and the answer's next one (with bit 8 set) or 0
+void jvsByte(struct Jvs* j, uint8_t v);
+uint16_t jvsTake(struct Jvs* j);
 void jvsCoin(struct Jvs* j, int slot, bool in);
 bool jvsReady(const struct Jvs* j);                    // what the sense line says: every board has its address
 void jvsState(struct Jvs* j, struct SaveState* s);

@@ -209,6 +209,15 @@ void jvsSent(struct Jvs* j, int64_t now, bool level) {  // (called once a bit: a
 	j->bitsIn = 0;
 	if (level) byteIn(j, now, j->byteIn);
 }
+void jvsByte(struct Jvs* j, uint8_t v) {
+	byteIn(j, 0, v);
+}
+uint16_t jvsTake(struct Jvs* j) {
+	if (j->given >= j->size) return 0;
+	uint8_t const v = j->answer[j->given++];
+	if (j->given >= j->size) j->next = 0;
+	return 0x100 | v;
+}
 bool jvsBit(struct Jvs* j) {
 	unsigned const i = j->bitsOut++;
 	bool const level = i == 0 ? false : i <= 8 ? j->answer[j->given] >> (i - 1) & 1 : true;
