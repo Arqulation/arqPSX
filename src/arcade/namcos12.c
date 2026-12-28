@@ -137,6 +137,10 @@ static uint8_t chipRead(uint32_t a) {
 	if (s->log && (a & ~0x31u) != 0x300000) fprintf(stderr, "sys12: H8 reads %06x at %06x\n", a, s->chip.PC);
 	return 0;
 }
+// What the H8 reads that stays as it is while it runs alone: everything but the C352, which goes on with the H8's clock
+static bool chipSteady(uint32_t a) {
+	return a < 0x280000 || a >= 0x288000;
+}
 static void chipWrite(uint32_t a, uint8_t v) {
 	struct Sys12* s = machine->sys12;
 	unsigned const shift = a & 1 ? 0 : 8;
@@ -487,6 +491,7 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 		.rom = chip->data, .romMask = chip->size - 1, .read = chipRead, .write = chipWrite, .in = chipIn, .out = chipOut,
 		.writeWord = chipWriteWord, .analog = chipAnalog, .clocked = serialClock, .sent = chipSent,
 		.clockUp = { 147, 0 }, .clockDown = { 16, 0 },  // (the first line's clock is an eighth of 14.7456 MHz)
+		.steady = chipSteady,  // (its waiting loops skipped: not with the JVS boards, below, whose line goes with its clock)
 	};
 	if (!strcmp(arcGame.set->machine, "kartduel")) {
 		s->link = calloc(1, sizeof *s->link);
@@ -504,6 +509,7 @@ bool sys12Start(struct Psx* p, char* problem, size_t size) {
 			return false;
 		}
 		s->jvs->bit = JVS_BIT;
+		s->bus.steady = NULL;
 		// (the H8's program has a list of the boards it takes)
 		s->jvs->names[0] = drives ? "namco ltd.;EM I/O1-02;Ver2.00" : "namco ltd.;I/O CYBER LEAD;Ver1.03";
 		if (drives) s->jvs->names[1] = "namco ltd.;EM Pri1-01;Ver2.00";
