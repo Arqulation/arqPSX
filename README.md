@@ -43,8 +43,7 @@ dance stage. The board was worked out from MAME's descriptions of the hardware a
 its MP3 decoder is dr_mp3 (public domain or MIT-0). It takes MAME's sets: the set's zip with, for a game on disc, the
 CHD in a folder of the set's name beside it, and the parent's zip where the set needs it. `sys573.zip` (the
 board's BIOS) goes beside them or in the system folder, as does `k573_dio.zip` for games with the digital
-sound board. Open the zip with the arqPSX Archives core (RetroArch unpacks zips for the other), or the
-CHD with either.
+sound board. Open the zip, or the CHD.
 
 A game on disc installs itself into the board's flash the first time, for some minutes. Press the test
 switch when it asks, and Restart when it says to turn the power off. The install and the machine's
@@ -164,12 +163,11 @@ or `scph5500.bin` (Japan). Without one, or with the BIOS option set to Open BIOS
 See [the BIOS documentation](bios/README.md) for source provenance, bundled notices, card tests and
 [the compatibility audit](docs/openbios-compatibility.md).
 
-- `arq_psx_libretro.so` leaves `.zip` and `.7z` files to RetroArch, which unpacks them, so
-  achievements identify the disc inside (a `.chd` or `.pbp`; RetroArch unpacks only one file, so a
-  zipped `.cue` loses its `.bin`).
-- `arq_psx_archives_libretro.so` takes `.zip` and `.7z` unopened, and as its Archives option says
-  reads the disc in place (a `.zip`'s; a `.7z` goes to RAM) or unpacks it into RAM (optionally
-  LZ4-compressed) or storage. Achievements can't identify a disc in an archive.
+- `arq_psx_libretro.so` takes `.zip` and `.7z` unopened, and as its Archives option says reads the
+  disc in place (a `.zip`'s; a `.7z` goes to RAM) or unpacks it into RAM (optionally LZ4-compressed)
+  or storage. Arcade sets are zips too. Achievements identify a plain `.chd` or `.cue` and its `.bin`
+  (and an `.m3u` by its first disc), not a disc in an archive or a `.pbp`, so keep discs for them
+  unzipped, as a CHD or a cue and its tracks.
 
     ./build/psxrun scph5501.bin 3600 game.chd
     ./build/psxrun open 3600 game.chd

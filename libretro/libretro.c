@@ -89,19 +89,11 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
 	info->library_version = "1.4";
 	info->need_fullpath = true;
-#ifdef ARQ_PSX_ARCHIVES
-	// The archives build takes .zip and .7z unopened, so a zipped .cue keeps its .bin (RetroArch
-	// would unpack the .cue alone); achievements can't identify a disc in one
-	info->library_name = "arqPSX Archives";
+	// .zip and .7z are taken unopened, so a zipped .cue keeps its .bin (RetroArch would unpack the .cue
+	// alone) and an arcade set keeps its parts; achievements identify the plain discs, not one in an archive
+	info->library_name = "arqPSX";
 	info->valid_extensions = "zip|7z|cue|chd|ccd|iso|pbp|ecm|mds|m3u|exe";
 	info->block_extract = true;
-#else
-	// RetroArch unpacks archives itself, so achievements identify the disc inside (one file: a .chd
-	// or .pbp)
-	info->library_name = "arqPSX";
-	info->valid_extensions = "cue|chd|ccd|iso|pbp|ecm|mds|m3u|exe";
-	info->block_extract = false;
-#endif
 }
 
 static int scaleOption(void);
@@ -395,13 +387,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		{ { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { "6x", NULL }, { "8x", NULL }, { "16x", NULL }, { NULL, NULL } }, "1x" },
 	{ "arq_psx_cd_seek", "CD Seek Speed", NULL, "Faster seeks between files. Instant removes the drive seek delay. Applies when a game next starts.", NULL, "media",
 		{ { "1x", NULL }, { "2x", NULL }, { "4x", NULL }, { "8x", NULL }, { "16x", NULL }, { "Instant", NULL }, { NULL, NULL } }, "1x" },
-#ifdef ARQ_PSX_ARCHIVES
 	{ "arq_psx_archives", "Archives", NULL,
 		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
 		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
 		"less. A CHD inside goes to RAM as it is.",
 		NULL, "media", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
-#endif
 	{ "arq_psx_cd_preload", "Preload Disc into RAM", NULL,
 		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
 		"starts.",
@@ -490,11 +480,9 @@ void retro_set_environment(retro_environment_t cb) {
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
 	if (arqVfsSetup(cb)) arqSetFopen(arqVfsOpen);
-#ifdef ARQ_PSX_ARCHIVES
 	// RetroArch 1.22.2 extracts archives despite block_extract unless asked for their path
 	static const struct retro_system_content_info_override archives[] = { { "zip|7z", true, false }, { NULL, false, false } };
 	cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, (void*) archives);
-#endif
 	static struct retro_disk_control_callback disk = {
 		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage,
 	};

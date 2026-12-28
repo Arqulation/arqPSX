@@ -118,13 +118,6 @@ add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/arcade.c)
 target_link_libraries(arq_psx_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
-# arq_psx_archives, the same core taking .zip and .7z unopened: a zipped .cue keeps its .bin, at the cost of
-# achievements identifying the disc (built with arq_psx for each release)
-add_library(arq_psx_archives_libretro SHARED libretro/libretro.c libretro/arcade.c)
-target_compile_definitions(arq_psx_archives_libretro PRIVATE ARQ_PSX_ARCHIVES)
-target_link_libraries(arq_psx_archives_libretro arq_psx arqulators-libretro)
-set_target_properties(arq_psx_archives_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
-
 # A public-libretro-API regression using generated test ROMs (no user BIOS or games).
 add_executable(bios-options-test EXCLUDE_FROM_ALL tests/bios-options.c)
 target_include_directories(bios-options-test PRIVATE libretro)
@@ -157,7 +150,6 @@ if(ARQ_PSX_APP)
 	arqulators_app(arq_psx-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES libretro/libretro.c libretro/arcade.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/libretro
 		LIBS arq_psx arqulators-libretro ${APP_VULKAN_ARGS})
-	target_compile_definitions(arq_psx-app PRIVATE ARQ_PSX_ARCHIVES)
 	set_target_properties(arq_psx-app PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 	if(ARQ_PSX_LINKER_LANGUAGE STREQUAL "CXX" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		# Find SDL the same way arqulators_app does, since arqulators_app doesn't pass on what it found.
