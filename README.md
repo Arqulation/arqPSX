@@ -59,7 +59,11 @@ Namco's System 11 runs too, from the set's zip (and its parent's, where the set 
 the program inside its sound processor, beside it or in the system folder. That processor and the sound
 chip are Arqulators' shared ones, after MAME's; the rest is arqPSX's own, from MAME's descriptions. The operator's
 settings and scores are kept in `<set>.nv`. The wheel is the left stick, the pedal R2 and the brake L2; a light gun aims,
-or the left stick in its place. The bowling game's lane isn't emulated, so it waits for its ball.
+or the left stick in its place. In `fambowl` button 2 rolls the ball: the left stick aims it (up to 100 mm either side of
+the middle) and sets its speed (up for faster), and the right stick curves it. When it asks for the ball back, roll it in. Two
+coins start a game; the D-pad picks and button 1 decides. Its lane board's program runs too (`fb1_spr0.ic5` in the set, which
+MAME has as the sound program: the two are the other way round); the lane, its sensors and the ball return are arqPSX's own,
+from where the board's sums put the sensors.
 
 Namco's System 12 runs from the set's zip (and its parent's, where the set needs it), and keeps its settings the
 same way. Its H8/3002 and sound chip are Arqulators' shared ones, after MAME's; the rest is arqPSX's own. The brake is

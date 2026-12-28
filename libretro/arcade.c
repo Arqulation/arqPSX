@@ -273,6 +273,21 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Test Menu Enter" };
 		clicks[0] = false;  // (none of these is on L3)
 	}
+	if (!strcmp(arcGame.set->name, "fambowl")) {  // (the ball, which MAME has no inputs for)
+		const struct retro_input_descriptor ball[4] = {
+			{ 0, RETRO_DEVICE_JOYPAD, 0, buttonIds[1], "Roll the Ball" },
+			{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Ball Aim" },
+			{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Ball Speed" },
+			{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, "Ball Curve" },
+		};
+		for (int k = 0; k < 4; k++) {
+			int at = 0;
+			while (at < n && (list[at].port || list[at].device != ball[k].device || list[at].index != ball[k].index || list[at].id != ball[k].id)) at++;
+			list[at] = ball[k];
+			if (at == n) n++;
+		}
+		stickUsed[0] = true;
+	}
 	if (!strcmp(arcGame.set->machine, "kdeadeye")) for (unsigned port = 0; port < 2; port++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Reload" };
 	if (!strcmp(arcGame.set->machine, "tmosh")) {
 		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Pulse Slower" };
@@ -387,6 +402,15 @@ void arcadeInput(struct Psx* p, retro_environment_t environment, retro_input_sta
 	}
 	if (p->gv) readGv(p, state);
 	if (p->sys10 && sys10HasBalls(p)) readBalls(p, state);
+	if (p->sys11 && sys11HasLane(p)) {  // (the bowling game: the left stick aims and sets the speed, the right one curves)
+		float v[3];
+		static const unsigned sticks[3][2] = { { RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X }, { RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y }, { RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X } };
+		for (int k = 0; k < 3; k++) {
+			v[k] = (float) state(0, RETRO_DEVICE_ANALOG, sticks[k][0], sticks[k][1]) / 32767.0f;
+			if (v[k] > -0.08f && v[k] < 0.08f) v[k] = 0;
+		}
+		sys11Bowl(p, v[0], -v[1], v[2]);
+	}
 	const struct ArcInputList* in = &arcInputs[arcGame.set->inputs];
 	for (int i = in->first; i < in->first + in->count; i++) {
 		const char* tag = arcStrings[arcPorts[i].tag];

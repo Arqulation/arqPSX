@@ -8,6 +8,7 @@
 #include "psx.h"
 #include "chips11.h"
 #include "namco.h"
+#include "arcade/lane.h"
 #include "sets.h"
 #include "sys573.h"
 
@@ -19,6 +20,10 @@ enum {
 	SHARED = 0x8000, CHIP_ROM = 0x4000, WINDOW = 0x100000,
 	CHIP_CYCLE = 4,         // of the CPU's: the C76's crystal is 16.9344 MHz, two of its to a cycle
 	CHIP_FRAME = CPU_HZ / 60,
+	// The bowling game's C76 sends to its lane board at 9284 baud (BRG 56 on f2), and its built-in program sends on
+	// the first port too, at 176400 (BRG 2), to nothing: a byte's 10 bits of 16 counts each, in the CPU's cycles
+	LANE_BYTE = 10 * 16 * 57 * CHIP_CYCLE, FIRST_BYTE = 10 * 16 * 3 * CHIP_CYCLE,
+	LANE_STEP = LANE_BIT * 147 / 64,  // (the two run a bit's time at a time: the lane board's clock is 64/147 of the CPU's)
 };
 
 enum Key { KEY_NONE, KEY_C406, KEY_C409, KEY_C410, KEY_C411, KEY_C430, KEY_C431, KEY_C432, KEY_C442, KEY_C443 };
@@ -35,9 +40,14 @@ struct Sys11 {
 	uint8_t bankOver;  // turns over the banks' numbers, on the later ROM board
 	uint16_t keyIn[3];
 	uint32_t noise;    // what a key chip answers to anything else
+	int64_t laneAt;    // the CPU's cycle at the lane board's clock 0
+	int64_t sentAt[2]; // when the byte each of the C76's serial ports is sending has gone, 0: none
+	uint32_t laneHeld; // the bowling game's buttons as last seen, for when the ball is thrown
 	// Not in the state:
+	struct Lane* lane; // the bowling game's lane board
 	struct M37702Bus bus;
 	uint8_t* chipRom;
+	uint8_t* chipData;          // the C76's program, where the set lists it elsewhere
 	const uint8_t* banked;
 	uint32_t bankedSize;
 	enum Key key;
@@ -45,6 +55,7 @@ struct Sys11 {
 	uint32_t held[4];
 	uint8_t analog[8];
 	uint16_t gun[4];
+	float bowl[3];     // the bowling game's throw: across, faster or slower, and curve, from -1 to 1
 };
 
 // (the C76's calls have no argument for whose they are: the one board there is)
@@ -75,7 +86,6 @@ static uint16_t chipRead(uint32_t a, uint16_t mask) {
 	case 0x1004: return port(s, PORT_PLAYER1);
 	case 0x1006: return port(s, PORT_PLAYER2);
 	}
-	if (a >= 0x510000 && a < 0x520000) return 0x8080;  // (the bowling game waits for bit 7 of something there)
 	if (s->log) fprintf(stderr, "sys11: C76 reads %06x at %02x%04x\n", a, s->chip.pg, s->chip.pc);
 	return 0;
 }
@@ -100,17 +110,35 @@ static uint16_t chipLevel(unsigned n) {
 	return port(machine->sys11, PORT_ADC0 + (int) (n & 7));
 }
 
+static void chipSend(unsigned serial, uint8_t v) {
+	struct Sys11* const s = machine->sys11;
+	s->sentAt[serial & 1] = chipNow(s) + (serial & 1 ? LANE_BYTE : FIRST_BYTE);
+	if (serial & 1) laneSend(s->lane, v);
+}
+static void chipRun(struct Psx* p, int64_t cycle) {  // the C76, and the lane board beside it, up to the CPU's cycle
+	struct Sys11* s = p->sys11;
+	if (!s->lane) {
+		boardM37702Run(&s->chip, &s->bus, (cycle - s->chipAt) / CHIP_CYCLE);
+		return;
+	}
+	for (int64_t t = chipNow(s); t < cycle;) {
+		t = t + LANE_STEP < cycle ? t + LANE_STEP : cycle;
+		laneRun(s->lane, (t - s->laneAt) * 64 / 147);
+		for (uint16_t v; (v = laneTake(s->lane));) boardM37702Got(&s->chip, 1, (uint8_t) v);
+		for (unsigned n = 0; n < 2; n++) if (s->sentAt[n] && s->sentAt[n] <= t) s->sentAt[n] = 0, boardM37702Sent(&s->chip, n);
+		boardM37702Run(&s->chip, &s->bus, (t - s->chipAt) / CHIP_CYCLE);
+	}
+}
 static void chipTo(struct Psx* p, int64_t now) {
 	struct Sys11* s = p->sys11;
 	machine = p;
 	while (s->beatAt <= now) {
-		boardM37702Run(&s->chip, &s->bus, (s->beatAt - s->chipAt) / CHIP_CYCLE);
+		chipRun(p, s->beatAt);
 		boardM37702Ask(&s->chip, M37702_INT0);
 		boardM37702Ask(&s->chip, M37702_INT2);
 		s->beatAt += CHIP_FRAME;
 	}
-	int64_t const to = (now - s->chipAt) / CHIP_CYCLE;
-	if (to > s->chip.clock) boardM37702Run(&s->chip, &s->bus, to);
+	if ((now - s->chipAt) / CHIP_CYCLE > s->chip.clock) chipRun(p, now);
 	// (its clock is kept small, as the C76's state wants it)
 	if (s->chip.clock > 1 << 20) {
 		boardM37702Frame(&s->chip, 1 << 20);
@@ -265,7 +293,25 @@ void sys11Audio(struct Psx* p, int16_t* samples, int n) {
 }
 
 void sys11Input(struct Psx* p, int player, uint32_t held) {
-	p->sys11->held[player & 3] = held;
+	struct Sys11* const s = p->sys11;
+	s->held[player & 3] = held;
+	if (!s->lane || player) return;
+	// The ball is rolled by button 2, from up to 100 mm either side of the lane's middle, at 3 to 9 metres a second,
+	// curving up to 24/256 of a mm sideways for each mm along. (The cabinet's lane is ours: see lane.c)
+	if (held & ~s->laneHeld & SYS573_BUTTON2) {
+		chipTo(p, p->cycles);
+		laneThrow(s->lane, (int32_t) (s->bowl[0] * 100 * 256), (int32_t) (s->bowl[2] * 24), (int32_t) (6000 + s->bowl[1] * 3000));
+	}
+	s->laneHeld = held;
+}
+bool sys11HasLane(const struct Psx* p) {
+	return p->sys11->lane;
+}
+void sys11Bowl(struct Psx* p, float across, float faster, float curve) {
+	float* const b = p->sys11->bowl;
+	b[0] = across < -1 ? -1 : across > 1 ? 1 : across;
+	b[1] = faster < -1 ? -1 : faster > 1 ? 1 : faster;
+	b[2] = curve < -1 ? -1 : curve > 1 ? 1 : curve;
 }
 void sys11Analog(struct Psx* p, int channel, uint8_t value) {
 	p->sys11->analog[channel & 7] = value;
@@ -292,6 +338,8 @@ void sys11Reset(struct Psx* p) {
 	s->eeprom.busy = 0;
 	boardM37702Power(&s->chip, &s->bus);
 	namcoVoicesReset(&s->voices, p->cycles);
+	s->sentAt[0] = s->sentAt[1] = 0;
+	if (s->lane) lanePower(s->lane), s->laneAt = p->cycles;
 }
 
 bool sys11Start(struct Psx* p, char* problem, size_t size) {
@@ -303,7 +351,12 @@ bool sys11Start(struct Psx* p, char* problem, size_t size) {
 		{ "ptblank2ua", KEY_C443, false, true, true },
 	};
 	const struct ArcMemory *program = arcMemory("maincpu:rom"), *banked = arcMemory("bankedroms"), *chip = arcMemory("c76"), *samples = arcMemory("c352");
-	if (!program || !program->size || !chip || chip->size != 0x80000 || !samples || !samples->size) {
+	const struct ArcMemory* lane = arcMemory("iomcu");
+	if (lane && chip) {  // (the bowling game: MAME's list has its two programs the other way round, the C76's 7E as the lane board's)
+		const struct ArcMemory* const t = chip;
+		chip = lane, lane = t;
+	}
+	if (!program || !program->size || !chip || !chip->size || chip->size > 0x80000 || !samples || !samples->size) {
 		snprintf(problem, size, "it has no program or sound");
 		return false;
 	}
@@ -315,6 +368,22 @@ bool sys11Start(struct Psx* p, char* problem, size_t size) {
 		sys11Stop(p);
 		snprintf(problem, size, "namcoc76.zip, the program inside its C76, isn't beside it or in the system folder");
 		return false;
+	}
+	if (chip->size < 0x80000) {
+		if (!(s->chipData = calloc(1, 0x80000))) {
+			sys11Stop(p);
+			return false;
+		}
+		memcpy(s->chipData, chip->data, chip->size);
+	}
+	const uint8_t* const chipData = s->chipData ? s->chipData : chip->data;
+	if (lane) {
+		if (!(s->lane = calloc(1, sizeof *s->lane))) {
+			sys11Stop(p);
+			return false;
+		}
+		s->lane->rom = lane->data, s->lane->romSize = lane->size;
+		s->lane->log = getenv("PSX_ARCLOG") != NULL;
 	}
 	bool isOld = false;
 	for (size_t i = 0; i < sizeof machines / sizeof *machines; i++) {
@@ -334,11 +403,12 @@ bool sys11Start(struct Psx* p, char* problem, size_t size) {
 	memset(s->analog, 0x80, sizeof s->analog);
 	s->analog[1] = 0x7F;  // (the pedal, up)
 	s->bus.readOther = chipRead, s->bus.writeOther = chipWrite, s->bus.in = chipIn, s->bus.out = chipOut, s->bus.level = chipLevel;
+	if (s->lane) s->bus.send = chipSend;
 	boardM37702Map(&s->bus, 0x4000, 0xBFFF, s->shared, s->shared);
 	boardM37702Map(&s->bus, 0xC000, 0xFFFF, s->chipRom, NULL);
-	boardM37702Map(&s->bus, 0x080000, 0x0FFFFF, chip->data, NULL);
-	boardM37702Map(&s->bus, 0x200000, 0x27FFFF, chip->data, NULL);
-	boardM37702Map(&s->bus, 0x280000, 0x2FFFFF, chip->data, NULL);
+	boardM37702Map(&s->bus, 0x080000, 0x0FFFFF, chipData, NULL);
+	boardM37702Map(&s->bus, 0x200000, 0x27FFFF, chipData, NULL);
+	boardM37702Map(&s->bus, 0x280000, 0x2FFFFF, chipData, NULL);
 	s->log = getenv("PSX_ARCLOG") != NULL;
 	spuSetBoard(p);
 	psxBoardRom(p, program->data, program->size);
@@ -353,6 +423,8 @@ void sys11Stop(struct Psx* p) {
 	if (!p->sys11) return;
 	spuSetBoard(NULL);
 	free(p->sys11->chipRom);
+	free(p->sys11->chipData);
+	free(p->sys11->lane);
 	free(p->sys11);
 	p->sys11 = NULL;
 	p->board = p->boardHigh = false;
@@ -374,7 +446,17 @@ void sys11State(struct Psx* p, struct SaveState* s) {
 	STATE(s, b->noise);
 	STATE(s, b->eeprom.data);
 	namcoVoicesKept(&b->voices, s);
+	if (b->lane) {
+		STATE(s, b->laneAt);
+		STATE(s, b->sentAt);
+		STATE(s, b->laneHeld);
+		laneState(b->lane, s);
+	}
 	if (!s->load || !s->data) return;
+	if (b->lane) {
+		b->laneAt = stateClamp(b->laneAt, 0, p->cycles);
+		for (int n = 0; n < 2; n++) if (b->sentAt[n]) b->sentAt[n] = stateClamp(b->sentAt[n], p->cycles - LANE_BYTE, p->cycles + LANE_BYTE);
+	}
 	boardM37702Loaded(&b->chip);
 	namcoVoicesLoaded(&b->voices, p->cycles);
 	namcoEepromLoaded(&b->eeprom, p->cycles);

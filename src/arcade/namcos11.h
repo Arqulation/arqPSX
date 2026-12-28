@@ -28,6 +28,10 @@ void sys11Analog(struct Psx* p, int channel, uint8_t value);
 // Whether it has light guns, and where player n's (0 or 1) gun points, from 0 to 1 across and down the picture
 bool sys11HasGuns(const struct Psx* p);
 void sys11Gun(struct Psx* p, int player, float x, float y);
+// Whether it's the bowling game, and how player 1 would roll the ball now (from -1 to 1: left to right of the lane's
+// middle, slower to faster, curving left to right), which button 2 does
+bool sys11HasLane(const struct Psx* p);
+void sys11Bowl(struct Psx* p, float across, float faster, float curve);
 // The EEPROM: cycles since its last change, 0 when it's as saved
 int64_t sys11SettingsDirty(const struct Psx* p);
 bool sys11SaveSettings(struct Psx* p, const char* path);
