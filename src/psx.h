@@ -117,6 +117,7 @@ struct Gpu {
 	// its textures are the native VRAM's
 	uint16_t* hires;
 	int hiresScale, hiresPart, hiresParts;  // (this drawing thread's share of its rows: by VRAM row)
+	uint32_t hiresRows;  // (VRAM's lines times hiresScale)
 	bool hiresPass;
 	// PGXP: the RAM address each FIFO word came from (~0: none), and the precise vertices of the
 	// polygon command being run, for the GL renderer

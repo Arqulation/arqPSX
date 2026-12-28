@@ -1384,7 +1384,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!arcade) psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	// The software renderer upscaled (to 4x), with one drawing thread
 	const char* drawing = optionValue(environ_cb, "arq_psx_renderer");
-	if (!arcade && (!drawing || !strcmp(drawing, "Software"))) {
+	if (arcade || !drawing || !strcmp(drawing, "Software")) {  // (arcade boards: the software renderer for now)
 		int scale = scaleOption();
 		psx->softScale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
 		if (psx->softScale > 1) psx->gpuWorkers = 1;

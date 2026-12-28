@@ -86,7 +86,9 @@ ALWAYS void plot(struct Gpu* g, int blend, bool maskEval, bool textured, uint32_
 }
 
 // A pixel of the high-resolution VRAM.
-#define HIRES(g, x, y) (g)->hires[(size_t) (y) * (1024 * (g)->hiresScale) + (x)]
+// (rows past the bottom wrap to the top, as VRAM's do: a draw area may reach past VRAM's lines)
+#define HIRES_ROW(g, y) ((uint32_t) (y) < (g)->hiresRows ? (uint32_t) (y) : (uint32_t) (y) % (g)->hiresRows)
+#define HIRES(g, x, y) (g)->hires[(size_t) HIRES_ROW(g, y) * (1024 * (g)->hiresScale) + (x)]
 
 // Upscaled with more drawing threads, each draws its own 16-row pieces of the VRAMs: whether native
 // row y is this one's, and whether any of rows y0-y1 are.
@@ -1337,7 +1339,7 @@ static void commandFill(struct Gpu* g, const uint32_t* cb) {
 		int32_t s = g->hiresScale, width = 1024 * s;
 		int32_t x0 = dx * s, n = w * s > width ? width : w * s, first = x0 + n > width ? width - x0 : n;
 		for (int32_t y = 0; y < h; y++) {
-			int32_t yy = (y + dy) & 511;
+			int32_t yy = (y + dy) & g->rowMask;
 			if (lineSkip(g, yy) || !hiresMine(g, yy)) continue;
 			for (int32_t k = 0; k < s; k++) {
 				uint16_t* row = &HIRES(g, 0, yy * s + k);
@@ -1382,8 +1384,8 @@ static void commandCopy(struct Gpu* g, const uint32_t* cb) {
 		int32_t s = g->hiresScale, width = 1024 * s;
 		int32_t last = (w - 1) / 128 * 128 * s;
 		for (int32_t y = 0; y < h * s; y++) {
-			const uint16_t* from = &HIRES(g, 0, ((sy * s + y) % (512 * s)));
-			uint16_t* to = &HIRES(g, 0, ((dy * s + y) % (512 * s)));
+			const uint16_t* from = &HIRES(g, 0, ((sy * s + y) % ((g->rowMask + 1) * s)));
+			uint16_t* to = &HIRES(g, 0, ((dy * s + y) % ((g->rowMask + 1) * s)));
 			for (int32_t k = 0; k < w * s; k += 128 * s) {
 				int32_t x = back ? last - k : k;
 				int32_t n = w * s - x < 128 * s ? w * s - x : 128 * s;
@@ -1918,7 +1920,7 @@ static void hiresLine(struct GpuThread* t, const uint32_t* w) {
 			}
 			continue;
 		}
-		const uint16_t* src = &g->hires[(size_t) (w[1] * s + k) * width];
+		const uint16_t* src = &HIRES(g, 0, w[1] * s + k);
 		if (p565) {
 			memset(d16, 0, (size_t) xs * 2);
 			memset(d16 + xe, 0, (size_t) (dmw - xe) * 2);
@@ -2507,7 +2509,7 @@ static void hiresBlock(struct Gpu* g, uint32_t x, uint32_t y, uint16_t value) {
 // One pixel of a VRAM write; false when it was the transfer's last.
 static inline bool vramPut(struct Gpu* g, uint16_t v, bool write) {
 	uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
-	if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & 511, v);
+	if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & g->rowMask, v);
 	if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = v | g->maskSet;
 	g->rwCurX++;
 	if (g->rwCurX == g->rwX + g->rwW) {
@@ -2933,13 +2935,14 @@ static void startDrawThread(struct Psx* p) {
 		t->forget = true;
 		int s = p->softScale;
 		if (s > 1 && s <= 4) {
-			if (!t->hires) t->hires = malloc((size_t) 1024 * 512 * s * s * sizeof *t->hires);
+			if (!t->hires) t->hires = malloc(VRAM_BYTES(&p->gpu) * s * s);  // (512 lines, or an arcade board's 1024)
 			if (!t->hiresFrame[0]) t->hiresFrame[0] = calloc((size_t) FB_WIDTH * 576 * s * s, sizeof *t->hiresFrame[0]);
 			t->lateBuffer = 0;
 			t->lateReady = false;
 			if (t->hires && t->hiresFrame[0]) {
 				t->g.hires = t->hires;
 				t->g.hiresScale = s;
+				t->g.hiresRows = (p->gpu.rowMask + 1) * s;
 				t->g.hiresParts = t->drawers;
 				hiresFromNative(&t->g);
 			}
@@ -3710,7 +3713,7 @@ static void hiresRun(struct Gpu* g, const struct GpuJob* j) {
 // The high-resolution VRAM made from the native one (each pixel a block).
 static void hiresFromNative(struct Gpu* g) {
 	int32_t s = g->hiresScale;
-	for (int32_t y = 0; y < 512 * s; y++) {
+	for (int32_t y = 0; y < (int32_t) (g->rowMask + 1) * s; y++) {
 		for (int32_t x = 0; x < 1024 * s; x++) HIRES(g, x, y) = g->vram[(y / s) * 1024 + x / s];
 	}
 }
