@@ -288,6 +288,9 @@ void arcadeControls(retro_environment_t environment, bool dpad) {
 		}
 		stickUsed[0] = true;
 	}
+	if (!strncmp(arcGame.set->machine, "ns10_taiko", 10)) {  // (MAME puts the right rim and the test menu's Enter on one button)
+		for (int i = 0; i < n; i++) if (!list[i].port && list[i].device == RETRO_DEVICE_JOYPAD && list[i].id == buttonIds[0]) list[i].description = "P1R Rim / Enter";
+	}
 	if (!strcmp(arcGame.set->machine, "kdeadeye")) for (unsigned port = 0; port < 2; port++) list[n++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Reload" };
 	if (!strcmp(arcGame.set->machine, "tmosh")) {
 		list[n++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Pulse Slower" };

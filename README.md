@@ -117,11 +117,13 @@ for taking the eye off the scope. In `ippo` and `ippo2` three buttons punch the 
 left and right are the cabinet's Select button. In `kd2001` the same three buttons punch its pad once the motor has brought it to
 the front: about 200, 130 and 70 kg. Its motor board's program runs too (`kd11-dr0-ic10.bin` in the set); the pad it moves, how far it goes
 and where its sensors are, are arqPSX's own, made to fit what the game checks. `nflclsfb` is for up to four, each with a trackball: the left stick, a mouse or the D-pad;
-L, R and Y pick teams and plays. The games with music in MP3 (`g13jnr`, `nicetsuk` and `squizchs`) have their second processor and decoder. How the games are
+L, R and Y pick teams and plays. The drum games (`taiko2` to `taiko6`, `taikort`) need their disc's CHD in a folder of the set's name beside the zip;
+their songs stream from it. Buttons 1 to 4 are a drum's right rim, right surface, left surface and left rim (player 2 has a drum of its own); a hit starts a
+game once it has its credits. As in MAME, the right rim's button is also the test menu's Enter. A first start takes about two minutes before the title.
+The games with music in MP3 (`g13jnr`, `nicetsuk` and `squizchs`) have their second processor and decoder. How the games are
 scrambled is after MAME's BSD-licensed code (by Andreas Naive, smf and windyfairy), its keys included; the keys of `slotouji`, `gegemdb`
 and `kd2001`, which MAME doesn't have, are arqPSX's own, found from the games' own data. The rest is arqPSX's own, from MAME's
-descriptions, with Arqulators' shared TLCS-900 and H8. What doesn't play there: the drum games without their CD-ROM's CHD, in a folder of the set's name beside the zip,
-`sekaikha` (a bad dump), and the `medalnt` sets, which are one player's place at a machine whose centre was never dumped.
+descriptions, with Arqulators' shared TLCS-900 and H8. What doesn't play there: `sekaikha` (a bad dump), and the `medalnt` sets, which are one player's place at a machine whose centre was never dumped.
 
 The medal games there have no field of real medals: Coin puts one in, and buttons 1 to 6 are the sensors it would fall through. The first time, most stop at
 "BACKUP MEMORY": press the test switch (R3). `puzzball`, `pacmball`, `sugorotc` and their versions then stay in a menu: choose OTHERS, BACKUP MEMORY
