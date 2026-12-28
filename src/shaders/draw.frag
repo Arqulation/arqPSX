@@ -10,6 +10,8 @@ layout(constant_id = 1) const int OPTIONS = 0;
 // 1 textured, 2 raw (texels used as they are), the texture's depth (1 4-bit, 2 8-bit, 3 15-bit) << 2,
 // 16 PGXP (interpolated), 32 a line at 1x (stepped as the GPU does)
 layout(constant_id = 2) const int KIND = 0;
+// VRAM's lines: 512, or 1024 on the arcade boards with 2 MB of it
+layout(constant_id = 3) const int LINES = 512;
 
 layout(set = 0, binding = 0) uniform highp sampler2D vram;
 #ifdef FETCH
@@ -46,14 +48,14 @@ int wordOf(vec4 c) {
 }
 
 int word(int x, int y) {
-	return wordOf(texelFetch(vram, ivec2((x & 1023) * SCALE + SCALE / 2, (y & 511) * SCALE + SCALE / 2), 0));
+	return wordOf(texelFetch(vram, ivec2((x & 1023) * SCALE + SCALE / 2, (y & (LINES - 1)) * SCALE + SCALE / 2), 0));
 }
 
 // With option 2048 (high textures), reads a 16-bit texel's word at the scaled-up pixel sub16 inside it
 ivec2 sub16;
 int word16(int x, int y) {
 	if ((OPTIONS & 2048) == 0) return word(x, y);
-	return wordOf(texelFetch(vram, ivec2((x & 1023) * SCALE + sub16.x, (y & 511) * SCALE + sub16.y), 0));
+	return wordOf(texelFetch(vram, ivec2((x & 1023) * SCALE + sub16.x, (y & (LINES - 1)) * SCALE + sub16.y), 0));
 }
 
 // A plane's value at VRAM pixel p and, scaled up, at sub-pixel sub of it: the sub-pixels are centred on
@@ -80,8 +82,15 @@ int texel(ivec2 uv) {
 	uv.x = (uv.x & ~((wu & 31) << 3)) | (((wu >> 5) & wu & 31) << 3);
 	uv.y = (uv.y & ~((wv & 31) << 3)) | (((wv >> 5) & wv & 31) << 3);
 	int page = int(v_info.x), clut = int(v_info.y);
-	int px = (page & 15) * 64, py = ((page >> 4) & 1) * 256, mode = ((KIND >> 2) & 3) - 1;
-	int cx = (clut & 63) * 16, cy = (clut >> 6) & 511;
+	int px = (page & 15) * 64, py = ((page >> 4) & 3) * 256, mode = ((KIND >> 2) & 3) - 1;
+	int cx = (clut & 63) * 16, cy = (clut >> 6) & (LINES - 1);
+	if ((page & 256) != 0 && mode < 2) {
+		// The earlier chip's small blocks (gpu.c's blockTexel)
+		int x = mode == 0 ? (uv.x >> 2 & 3) | (uv.y & 15) << 2 : (uv.x >> 1 & 7) | (uv.y & 7) << 3 | (uv.x >> 4 & 1) << 6;
+		int y = mode == 0 ? (uv.y & 0xF0) | (uv.x >> 4 & 15) : (uv.y & 0xF8) | (uv.x >> 5 & 7);
+		int w = word(px + x, py + y);
+		return mode == 0 ? word(cx + ((w >> ((uv.x & 3) * 4)) & 15), cy) : word(cx + ((w >> ((uv.x & 1) * 8)) & 255), cy);
+	}
 	if (mode == 0) {
 		int w = word(px + (uv.x >> 2), py + uv.y);
 		return word(cx + ((w >> ((uv.x & 3) * 4)) & 15), cy);
@@ -189,9 +198,9 @@ bool onLine(ivec2 q) {
 void main() {
 	ivec2 f = ivec2(gl_FragCoord.xy), p = f / SCALE, sub = f - p * SCALE;
 	int flags = int(v_flags);
-	// A part drawn 512 lines up (8192, below line 511) takes its planes from where it really is, 512 lines
-	// down. Dithering and skipped lines come out the same either way, since 512 is a multiple of 4.
-	ivec2 here = p + ivec2(0, (flags & 8192) != 0 ? 512 : 0);
+	// A part drawn LINES up (8192, below VRAM's last line) takes its planes from where it really is, LINES
+	// down. Dithering and skipped lines come out the same either way, since LINES is a multiple of 4.
+	ivec2 here = p + ivec2(0, (flags & 8192) != 0 ? LINES : 0);
 	// 65536 and 131072: drawn 2048 pixels right of or below where it really is (the GPU's 11-bit
 	// coordinates)
 	here -= ivec2((flags & 65536) != 0 ? 2048 : 0, (flags & 131072) != 0 ? 2048 : 0);

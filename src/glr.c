@@ -79,7 +79,7 @@ struct Glr {
 	// before anything reads the target. unresolved has the tiles drawn since the last resolve, and
 	// samples is the sample count (1 for none).
 	GfxTexture* msaa;
-	uint32_t unresolved[512 / TILE_H];
+	uint32_t unresolved[1024 / TILE_H];
 	int samples;
 	// Tight passes (GLR_TIGHT_PASSES) and transient MSAA (GLR_MSAA_TRANSIENT, with msaa). area is the open
 	// pass's area in VRAM pixels (x0, y0, x1, y1).
@@ -111,13 +111,14 @@ struct Glr {
 	int32_t pictureX, pictureY;
 	bool picture24, pictureOff;
 	int options;  // GLR_* for the drawing
+	int32_t lines;  // VRAM's: 512, or 1024 on the arcade boards with 2 MB of it
 	struct Vertex* vertices;
 	int vertexCount;
 	uint32_t* staging;  // CPU words on their way up, in VRAM's colors
 	struct Run runs[RUNS];
 	int runCount;
 	// VRAM tiles drawn since the sample copy was made
-	uint32_t dirty[512 / TILE_H];
+	uint32_t dirty[1024 / TILE_H];
 	uint64_t stats[GLR_STATS];
 	// GPU time (glrTiming): a timer from each frame's first command to the end of its picture, and how
 	// many frames the GPU has finished and their total time
@@ -135,7 +136,7 @@ static GfxTexture* makeTexture(struct Glr* r, int w, int h, enum GfxFormat forma
 
 static void prepareDraws(struct Glr* r);
 
-struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSize) {
+struct Glr* glrCreate(GfxDevice* device, int scale, int lines, char* error, size_t errorSize) {
 	struct Glr* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
 	r->device = device;
@@ -143,31 +144,32 @@ struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSiz
 	r->tiler = strstr(gpu, "Mali") || strstr(gpu, "PowerVR");
 	r->tight = r->tiler;
 	r->scale = scale < 1 ? 1 : scale > 16 ? 16 : scale;
+	r->lines = lines == 1024 ? 1024 : 512;
 	r->vertices = malloc(VERTICES * sizeof *r->vertices);
-	r->staging = malloc(1024 * 512 * 4);
+	r->staging = malloc((size_t) 1024 * r->lines * 4);
 	if (!r->vertices || !r->staging) {
 		snprintf(error, errorSize, "out of memory");
 		glrDestroy(r);
 		return NULL;
 	}
 	r->draw = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(draw_frag),
-	                                                             .bindings = { [0] = GFX_BIND_TEXTURE }, .specs = 3, .name = "arqPSX's draw" });
+	                                                             .bindings = { [0] = GFX_BIND_TEXTURE }, .specs = 4, .name = "arqPSX's draw" });
 	r->blit = r->draw ? gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(blit_vert), .fragment = GFX_CODE(blit_frag),
 	                                                                       .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TEXTURE },
-	                                                                       .constantBytes = sizeof(struct BlitConstants), .specs = 2,
+	                                                                       .constantBytes = sizeof(struct BlitConstants), .specs = 3,
 	                                                                       .name = "arqPSX's blit" })
 	                  : NULL;
 	r->fetchAll = glrFetch < 0 ? gfxCaps(device)->gl : glrFetch > 0;
 	if (r->blit && gfxCaps(device)->framebufferFetch) {
 		r->fetch = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(fetch_draw_frag),
-		                                                              .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TARGET }, .specs = 3,
+		                                                              .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TARGET }, .specs = 4,
 		                                                              .name = "arqPSX's draw, reading VRAM" });
 	}
-	int w = 1024 * r->scale, h = 512 * r->scale;
+	int w = 1024 * r->scale, h = r->lines * r->scale;
 	if (r->blit) {
 		r->target = makeTexture(r, w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | (r->fetch ? GFX_TEXTURE_FETCHED : 0));
 		r->sample = r->target ? makeTexture(r, w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED) : NULL;
-		r->words = r->sample ? makeTexture(r, 1024, 512, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED) : NULL;
+		r->words = r->sample ? makeTexture(r, 1024, r->lines, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED) : NULL;
 	}
 	if (!r->words) {
 		snprintf(error, errorSize, "%s", gfxError(device));
@@ -246,8 +248,8 @@ static void vramPassOver(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int3
 		vramPass(r);
 		return;
 	}
-	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > 1024 ? 1024 : x1, y1 = y1 > 512 ? 512 : y1;
-	if (x1 <= x0 || y1 <= y0) x0 = y0 = 0, x1 = 1024, y1 = 512;
+	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > 1024 ? 1024 : x1, y1 = y1 > r->lines ? r->lines : y1;
+	if (x1 <= x0 || y1 <= y0) x0 = y0 = 0, x1 = 1024, y1 = r->lines;
 	if (r->passOpen) {
 		int32_t const* a = r->area;
 		if (x0 >= a[0] && y0 >= a[1] && x1 <= a[2] && y1 <= a[3]) return;
@@ -274,14 +276,18 @@ static void vramPassOver(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int3
 	}
 }
 
-// vramPassOver for the rectangle around a set of pieces (from pieces()).
+// vramPassOver for the rectangle around a set of pieces (from pieces(r, )).
 static void vramPassOverPieces(struct Glr* r, const int32_t p[][4], int n) {
-	int32_t x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
+	int32_t x0 = 1024, y0 = r->lines, x1 = 0, y1 = 0;
 	for (int i = 0; i < n; i++) {
 		x0 = p[i][0] < x0 ? p[i][0] : x0, y0 = p[i][1] < y0 ? p[i][1] : y0;
 		x1 = p[i][0] + p[i][2] > x1 ? p[i][0] + p[i][2] : x1, y1 = p[i][1] + p[i][3] > y1 ? p[i][1] + p[i][3] : y1;
 	}
 	vramPassOver(r, x0, y0, x1, y1);
+}
+
+int glrLines(const struct Glr* r) {
+	return r->lines;
 }
 
 void glrForget(struct Glr* r) {
@@ -338,6 +344,7 @@ static struct GfxState drawState(const struct Glr* r, int blend, int depth, int 
 	s.specs[0] = (uint32_t) r->scale;
 	s.specs[1] = (uint32_t) (r->options & DRAW_OPTIONS);
 	s.specs[2] = (uint32_t) kind;
+	s.specs[3] = (uint32_t) r->lines;
 	blendState(&s, blend);
 	if (r->depth) {
 		// PGXP's 3D is hidden behind anything nearer. Anything else is drawn over everything and is far.
@@ -387,6 +394,7 @@ static void useBlit(struct Glr* r, int kind, int blend, GfxTexture* vram, enum G
 	struct GfxState s = { .topology = GFX_TRIANGLES };
 	s.specs[0] = (uint32_t) r->scale;
 	s.specs[1] = (uint32_t) kind;
+	s.specs[2] = (uint32_t) r->lines;
 	blendState(&s, blend);
 	gfxUse(r->device, r->blit, &s);
 	gfxBindTexture(r->device, 0, vram, (struct GfxSampler) { (uint8_t) filter, GFX_CLAMP, GFX_CLAMP });
@@ -410,7 +418,7 @@ static void markDirty(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int32_t
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
 	if (x1 > 1024) x1 = 1024;
-	if (y1 > 512) y1 = 512;
+	if (y1 > r->lines) y1 = r->lines;
 	if (x1 <= x0 || y1 <= y0) return;
 	uint32_t bits = (uint32_t) ((1ull << ((x1 + TILE_W - 1) / TILE_W)) - (1ull << (x0 / TILE_W)));
 	for (int32_t ty = y0 / TILE_H; ty < (y1 + TILE_H - 1) / TILE_H; ty++) {
@@ -421,9 +429,9 @@ static void markDirty(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int32_t
 
 // Gets the rectangle (in VRAM pixels) around a set of tiles and empties the set. Returns false if it
 // was empty.
-static bool tilesTaken(uint32_t tiles[512 / TILE_H], int32_t* x, int32_t* y, int32_t* w, int32_t* h) {
-	int32_t x0 = 16, x1 = -1, y0 = 32, y1 = -1;
-	for (int ty = 0; ty < 512 / TILE_H; ty++) {
+static bool tilesTaken(uint32_t tiles[1024 / TILE_H], int32_t* x, int32_t* y, int32_t* w, int32_t* h) {
+	int32_t x0 = 16, x1 = -1, y0 = 1024 / TILE_H, y1 = -1;
+	for (int ty = 0; ty < 1024 / TILE_H; ty++) {
 		if (!tiles[ty]) continue;
 		if (ty < y0) y0 = ty;
 		y1 = ty;
@@ -435,16 +443,16 @@ static bool tilesTaken(uint32_t tiles[512 / TILE_H], int32_t* x, int32_t* y, int
 		}
 	}
 	if (y1 < 0) return false;
-	memset(tiles, 0, 512 / TILE_H * sizeof *tiles);
+	memset(tiles, 0, 1024 / TILE_H * sizeof *tiles);
 	*x = x0 * TILE_W, *y = y0 * TILE_H, *w = (x1 + 1 - x0) * TILE_W, *h = (y1 + 1 - y0) * TILE_H;
 	return true;
 }
 
 // Whether a rectangle (which may wrap around VRAM's edges) touches a dirty tile.
 static bool isDirty(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
-	int32_t tx0 = (x & 1023) / TILE_W, tx1 = ((x & 1023) + w - 1) / TILE_W, ty0 = (y & 511) / TILE_H, ty1 = ((y & 511) + h - 1) / TILE_H;
+	int32_t tx0 = (x & 1023) / TILE_W, tx1 = ((x & 1023) + w - 1) / TILE_W, ty0 = (y & (r->lines - 1)) / TILE_H, ty1 = ((y & (r->lines - 1)) + h - 1) / TILE_H;
 	for (int32_t ty = ty0; ty <= ty1; ty++) {
-		uint32_t row = r->dirty[ty & (512 / TILE_H - 1)];
+		uint32_t row = r->dirty[ty & (r->lines / TILE_H - 1)];
 		if (!row) continue;
 		for (int32_t tx = tx0; tx <= tx1; tx++) {
 			if (row >> (tx & 15) & 1) return true;
@@ -502,7 +510,7 @@ static void flush(struct Glr* r) {
 		return;
 	}
 	memcpy(at, r->vertices, bytes);
-	int32_t x0 = 1024, y0 = 512, x1 = 0, y1 = 0;
+	int32_t x0 = 1024, y0 = r->lines, x1 = 0, y1 = 0;
 	for (int i = 0; i < r->runCount; i++) {
 		const int32_t* c = r->runs[i].clip;
 		x0 = c[0] < x0 ? c[0] : x0, y0 = c[1] < y0 ? c[1] : y0, x1 = c[2] > x1 ? c[2] : x1, y1 = c[3] > y1 ? c[3] : y1;
@@ -511,7 +519,7 @@ static void flush(struct Glr* r) {
 	r->stats[GLR_FLUSHES]++;
 	r->stats[GLR_VERTICES] += (uint64_t) r->vertexCount;
 	r->stats[GLR_DRAWS] += (uint64_t) r->runCount;
-	gfxViewport(d, 0, 0, (float) (1024 * s), (float) (512 * s));
+	gfxViewport(d, 0, 0, (float) (1024 * s), (float) (r->lines * s));
 	int blend = -2, depth = -1, kind = -1;
 	timed(r, GLR_TIME_DRAWS, true);
 	for (int i = 0; i < r->runCount; i++) {
@@ -561,7 +569,7 @@ static void clipOf(const struct GlrState* s, int32_t clip[4]) {
 }
 
 static void texInfo(const struct GlrState* s, struct Vertex* v) {
-	v->page = (uint16_t) ((s->texPageX / 64) | (s->texPageY / 256) << 4 | s->texMode << 5);
+	v->page = (uint16_t) ((s->texPageX / 64) | (s->texPageY / 256) << 4 | s->texMode << 6 | (s->blocks && s->texMode < 2) << 8);  // (page rows 0 to 3: 1024 lines)
 	v->clut = (uint16_t) s->clut;
 	v->winU = (uint16_t) (s->tww | s->twx << 5);
 	v->winV = (uint16_t) (s->twh | s->twy << 5);
@@ -571,13 +579,13 @@ static void texInfo(const struct GlrState* s, struct Vertex* v) {
 // brought up to date first if drawn on. (One texel more each side for filtering; with a texture window,
 // the page's whole width or height.)
 static void needTexture(struct Glr* r, const struct GlrState* s, int32_t u0, int32_t v0, int32_t u1, int32_t v1) {
-	if (s->tww) u0 = 0, u1 = 255;
-	if (s->twh) v0 = 0, v1 = 255;
+	if (s->tww || (s->blocks && s->texMode < 2)) u0 = 0, u1 = 255;  // (blocks: a texel can be anywhere in its page)
+	if (s->twh || (s->blocks && s->texMode < 2)) v0 = 0, v1 = 255;
 	int shift = s->texMode < 2 ? 2 - (int) s->texMode : 0;
 	int32_t x0 = (u0 > 0 ? u0 - 1 : 0) >> shift, x1 = ((u1 < 255 ? u1 + 1 : 255) >> shift) + 1;
 	int32_t y0 = v0 > 0 ? v0 - 1 : 0, y1 = (v1 < 255 ? v1 + 1 : 255) + 1;
 	needSample(r, (int32_t) s->texPageX + x0, (int32_t) s->texPageY + y0, x1 - x0, y1 - y0);
-	if (s->texMode < 2) needSample(r, (int32_t) (s->clut & 63) * 16, (int32_t) (s->clut >> 6) & 511, s->texMode ? 256 : 16, 1);
+	if (s->texMode < 2) needSample(r, (int32_t) (s->clut & 63) * 16, (int32_t) (s->clut >> 6) & (r->lines - 1), s->texMode ? 256 : 16, 1);
 }
 
 // Adds a primitive's vertices to the batch, drawn within clip, with flags added. Semi-transparent textured
@@ -625,9 +633,9 @@ static void emitIn(struct Glr* r, const struct GlrState* s, const struct Vertex*
 	for (int i = 0; i < n; i++) t[i].flags |= semi;
 }
 
-// Draws a primitive (bounding box bx0, by0 to bx1, by1 exclusive) within the drawing area. The area's
-// lines 512 to 1023 are VRAM's top lines again, so whatever falls there is drawn a second time 512 lines
-// up (F_WRAP), within that part of the area.
+// Draws a primitive (bounding box bx0, by0 to bx1, by1 exclusive) within the drawing area. With 512 lines
+// of VRAM, the area's lines 512 to 1023 are VRAM's top lines again, so whatever falls there is drawn a
+// second time 512 lines up (F_WRAP), within that part of the area. (With 1024, the area has no more.)
 static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v, int n, bool textured, int32_t bx0, int32_t by0,
                  int32_t bx1, int32_t by1) {
 	int32_t clip[4];
@@ -670,16 +678,17 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 	}
 	// A drawing area that ends before it starts has nothing in it
 	if (clip[2] <= clip[0] || clip[3] <= clip[1]) return;
-	int32_t const top[4] = { clip[0], clip[1], clip[2], clip[3] < 512 ? clip[3] : 512 };
-	int32_t const wrapped[4] = { clip[0], clip[1] > 512 ? clip[1] - 512 : 0, clip[2], clip[3] - 512 };
-	if (top[1] < top[3] && by0 < 512) emitIn(r, s, v, n, textured, top, 0);
-	if (wrapped[1] < wrapped[3] && by1 > 512) emitIn(r, s, v, n, textured, wrapped, F_WRAP);
+	int32_t const L = r->lines;
+	int32_t const top[4] = { clip[0], clip[1], clip[2], clip[3] < L ? clip[3] : L };
+	int32_t const wrapped[4] = { clip[0], clip[1] > L ? clip[1] - L : 0, clip[2], clip[3] - L };
+	if (top[1] < top[3] && by0 < L) emitIn(r, s, v, n, textured, top, 0);
+	if (wrapped[1] < wrapped[3] && by1 > L) emitIn(r, s, v, n, textured, wrapped, F_WRAP);
 	if (bx0 < clip[0]) bx0 = clip[0];
 	if (by0 < clip[1]) by0 = clip[1];
 	if (bx1 > clip[2]) bx1 = clip[2];
 	if (by1 > clip[3]) by1 = clip[3];
 	markDirty(r, bx0, by0, bx1, by1);
-	markDirty(r, bx0, by0 - 512, bx1, by1 - 512);
+	markDirty(r, bx0, by0 - L, bx1, by1 - L);
 }
 
 static void setPlanes(struct Vertex* v, const struct GlrPlane planes[5]) {
@@ -927,12 +936,12 @@ void glrLine(struct Glr* r, const struct GlrState* s, const struct GlrVertex in[
 }
 
 // A rectangle split where it wraps around VRAM's edges: up to 4 pieces (x, y, w, h).
-static int pieces(int32_t x, int32_t y, int32_t w, int32_t h, int32_t out[4][4]) {
-	int n = 0;
+static int pieces(const struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, int32_t out[4][4]) {
+	int n = 0, L = r->lines;
 	x &= 1023;
-	y &= 511;
+	y &= L - 1;
 	for (int py = 0; py < 2; py++) {
-		int32_t ys = py ? 0 : y, hs = py ? y + h - 512 : (y + h > 512 ? 512 - y : h);
+		int32_t ys = py ? 0 : y, hs = py ? y + h - L : (y + h > L ? L - y : h);
 		if (hs <= 0) continue;
 		for (int px = 0; px < 2; px++) {
 			int32_t xs = px ? 0 : x, ws = px ? x + w - 1024 : (x + w > 1024 ? 1024 - x : w);
@@ -952,7 +961,7 @@ static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t
 	if (!r->depth) return;
 	int s = r->scale;
 	int32_t p[4][4];
-	int const n = pieces(x, y, w, h, p);
+	int const n = pieces(r, x, y, w, h, p);
 	vramPassOverPieces(r, p, n);
 	for (int i = n; i-- > 0;) gfxClearRect(r->device, -1, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s, (const float[4]) { 1, 0, 0, 0 });
 }
@@ -963,15 +972,15 @@ void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
 	r->stats[GLR_FILLS]++;
 	if (skip >= 0) {
 		// Every other line: drawn as rectangles, without the clip area or the mask
-		struct GlrState s = { 0, 0, 1023, 511, 0, 0, 0, 0, 0, 0, 0, false, false, false, -1, 0, skip };
+		struct GlrState s = { 0, 0, 1023, r->lines - 1, 0, 0, 0, 0, 0, 0, 0, false, false, false, -1, 0, skip };
 		int32_t p[4][4];
-		for (int i = pieces(x, y, w, h, p); i-- > 0;) glrSprite(r, &s, p[i][0], p[i][1], p[i][2], p[i][3], 0, 0, color & 0xF8F8F8, false, false, false, true);
+		for (int i = pieces(r, x, y, w, h, p); i-- > 0;) glrSprite(r, &s, p[i][0], p[i][1], p[i][2], p[i][3], 0, 0, color & 0xF8F8F8, false, false, false, true);
 		return;
 	}
 	flush(r);
 	int s = r->scale;
 	int32_t p[4][4];
-	int const n = pieces(x, y, w, h, p);
+	int const n = pieces(r, x, y, w, h, p);
 	vramPassOverPieces(r, p, n);
 	float const value[4] = { ((float) (color & 0xF8) + 0.25f) / 255.0f, ((float) (color >> 8 & 0xF8) + 0.25f) / 255.0f,
 		                     ((float) (color >> 16 & 0xF8) + 0.25f) / 255.0f, 0 };
@@ -989,12 +998,12 @@ static void copyPart(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t 
 	needSample(r, sx, sy, w, h);
 	flush(r);
 	int32_t p[4][4];
-	int const n = pieces(dx, dy, w, h, p);
+	int const n = pieces(r, dx, dy, w, h, p);
 	vramPassOverPieces(r, p, n);
 	useBlit(r, BLIT_COPY, maskEval ? BLEND_KEEP_MASKED : BLEND_NONE, r->sample, GFX_NEAREST);
 	timed(r, GLR_TIME_WRITES, true);
 	for (int i = n; i-- > 0;) {
-		blitRect(r, p[i][0], p[i][1], p[i][2], p[i][3], (sx + p[i][0] - (dx & 1023)) & 1023, (sy + p[i][1] - (dy & 511)) & 511, maskSet);
+		blitRect(r, p[i][0], p[i][1], p[i][2], p[i][3], (sx + p[i][0] - (dx & 1023)) & 1023, (sy + p[i][1] - (dy & (r->lines - 1))) & (r->lines - 1), maskSet);
 		markDirty(r, p[i][0], p[i][1], p[i][0] + p[i][2], p[i][1] + p[i][3]);
 	}
 	timed(r, GLR_TIME_WRITES, false);
@@ -1012,7 +1021,7 @@ void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int3
 	// part, unless the copy wraps past the right edge first (then left to right, 128 columns at a time,
 	// as the software renderer does). Copying up or left, a line never reads anything the copy has
 	// written yet, so it's one part.
-	int32_t lag = (dy - sy) & 511, shift = (dx - sx) & 1023;
+	int32_t lag = (dy - sy) & (r->lines - 1), shift = (dx - sx) & 1023;
 	bool columns = w >= 1024 || shift < w || shift > 1024 - w;
 	int32_t band = h, step = w;
 	if (columns && lag > 0 && lag < h) {
@@ -1048,7 +1057,7 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 	// gfx can't end a transient pass for a moment, because its samples would be lost, so end it here
 	if (r->transient) endPass(r);
 	int32_t p[4][4];
-	int n = pieces(x, y, w, h, p);
+	int n = pieces(r, x, y, w, h, p);
 	// At 1x the words go straight into VRAM's image. Otherwise they go through a pass, which scales them
 	// up, keeps masked pixels (with the mask test) and draws into MSAA's VRAM.
 	bool direct = r->scale == 1 && !maskEval && !r->msaa;
@@ -1077,7 +1086,7 @@ static void surfaces(struct Glr* r) {
 	bool const tiler = r->tiler && !(r->options & GLR_WHOLE_PASSES);
 	bool const transient = samples > 1 && ((r->options & GLR_MSAA_TRANSIENT) || tiler);
 	bool const depth = r->options & GLR_DEPTH, again = samples != (r->samples ? r->samples : 1) || transient != r->transient;
-	int32_t const w = 1024 * r->scale, h = 512 * r->scale;
+	int32_t const w = 1024 * r->scale, h = r->lines * r->scale;
 	if (again && r->msaa) {
 		gfxDestroyTexture(r->device, r->msaa);
 		r->msaa = NULL;
@@ -1100,9 +1109,9 @@ static void surfaces(struct Glr* r) {
 	}
 	if (again && r->msaa && !r->transient) {
 		memset(r->unresolved, 0, sizeof r->unresolved);
-		vramPassOver(r, 0, 0, 1024, 512);
+		vramPassOver(r, 0, 0, 1024, r->lines);
 		useBlit(r, BLIT_COPY, BLEND_NONE, r->target, GFX_NEAREST);
-		blitRect(r, 0, 0, 1024, 512, 0, 0, false);
+		blitRect(r, 0, 0, 1024, r->lines, 0, 0, false);
 	}
 }
 
@@ -1146,11 +1155,11 @@ static bool replacement(struct Glr* r, int32_t w, int32_t h, uint64_t hash) {
 void glrUploaded(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h, bool maskEval) {
 	FRAME_STARTS(r);
 	glrUpload(r, vram, x, y, w, h, maskEval);
-	if (!r->texrep || w < 8 || h < 8 || w > 1024 || h > 512) return;
+	if (!r->texrep || w < 8 || h < 8 || w > 1024 || h > r->lines) return;
 	uint64_t hash = texrepHash(vram, x, y, w, h);
 	// (dumped from 16x16 up: smaller ones are mostly palettes and bits of text)
 	if (w >= 16 && h >= 16) texrepDump(r->texrep, vram, x, y, w, h, hash);
-	if (!texrepHas(r->texrep, w, h, hash) || x + w > 1024 || y + h > 512) return;
+	if (!texrepHas(r->texrep, w, h, hash) || x + w > 1024 || y + h > r->lines) return;
 	if (!replacement(r, w, h, hash)) return;
 	// The words' semi-transparency bits come from the words texture: at 1x it's not been filled
 	if (r->scale == 1) {
@@ -1190,7 +1199,7 @@ static void picturePass(struct Glr* r, GfxTexture* into) {
 	if (!r->pictureOff) {
 		// The picture reads VRAM's image itself
 		useBlit(r, r->picture24 ? (r->options & GLR_CHROMA ? BLIT_CHROMA : BLIT_PICTURE24) : BLIT_PICTURE15, BLEND_NONE, r->target, GFX_NEAREST);
-		struct BlitConstants k = { { 0, 0, r->pictureX & 1023, r->pictureY & 511 }, 0 };
+		struct BlitConstants k = { { 0, 0, r->pictureX & 1023, r->pictureY & (r->lines - 1) }, 0 };
 		gfxConstants(d, &k, sizeof k);
 		gfxDraw(d, 3, 0);
 	}
@@ -1311,7 +1320,7 @@ static void readVram1x(struct Glr* r, uint16_t* vram, const int rects[][4], int 
 	flush(r);
 	resolve(r);
 	endPass(r);
-	if (!r->vram1x) r->vram1x = makeTexture(r, 1024, 512, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET);
+	if (!r->vram1x) r->vram1x = makeTexture(r, 1024, r->lines, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET);
 	if (!r->vram1x) return;
 	gfxBeginPass(r->device, &(struct GfxPass) { .colors = { { r->vram1x, GFX_DISCARD, false, { 0 } } } });
 	useBlit(r, BLIT_VRAM1X, BLEND_NONE, r->target, GFX_NEAREST);
@@ -1337,7 +1346,7 @@ static void readVram1x(struct Glr* r, uint16_t* vram, const int rects[][4], int 
 }
 
 void glrReadVram(struct Glr* r, uint16_t* vram) {
-	static const int all[1][4] = { { 0, 0, 1024, 512 } };
+	const int all[1][4] = { { 0, 0, 1024, r->lines } };
 	readVram1x(r, vram, all, 1);
 }
 
@@ -1346,7 +1355,7 @@ void glrReadVramRect(struct Glr* r, uint16_t* vram, int x, int y, int width, int
 	// four pieces
 	int rects[4][4], count = 0;
 	for (int dy = 0; dy < height;) {
-		int const y0 = (y + dy) & 511, rows = height - dy < 512 - y0 ? height - dy : 512 - y0;
+		int const y0 = (y + dy) & (r->lines - 1), rows = height - dy < r->lines - y0 ? height - dy : r->lines - y0;
 		for (int dx = 0; dx < width && count < 4;) {
 			int const x0 = (x + dx) & 1023, columns = width - dx < 1024 - x0 ? width - dx : 1024 - x0;
 			rects[count][0] = x0, rects[count][1] = y0, rects[count][2] = columns, rects[count][3] = rows;

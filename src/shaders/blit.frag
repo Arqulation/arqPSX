@@ -10,6 +10,8 @@
 // scale instead). mask sets the mask bit, for copies and uploads that set it.
 layout(constant_id = 0) const int SCALE = 1;
 layout(constant_id = 1) const int KIND = 0;
+// VRAM's lines: 512, or 1024 on the arcade boards with 2 MB of it
+layout(constant_id = 2) const int LINES = 512;
 
 layout(set = 0, binding = 0) uniform highp sampler2D vram;
 layout(set = 0, binding = 1) uniform highp sampler2D words;
@@ -22,7 +24,7 @@ layout(push_constant) uniform Constants {
 layout(location = 0) out vec4 color;
 
 int word(int x, int y) {
-	vec4 c = texelFetch(vram, ivec2((x & 1023) * SCALE + SCALE / 2, (y & 511) * SCALE + SCALE / 2), 0);
+	vec4 c = texelFetch(vram, ivec2((x & 1023) * SCALE + SCALE / 2, (y & (LINES - 1)) * SCALE + SCALE / 2), 0);
 	ivec4 q = ivec4(round(c * 255.0)) >> 3;
 	return q.r | q.g << 5 | q.b << 10 | (q.a >> 4) << 15;
 }
@@ -36,7 +38,7 @@ vec3 rgb24(ivec2 r) {
 
 void main() {
 	ivec2 d = ivec2(gl_FragCoord.xy), origin = k.rect.xy, src = k.rect.zw;
-	ivec2 size = ivec2(1024, 512) * SCALE;
+	ivec2 size = ivec2(1024, LINES) * SCALE;
 	if (KIND == 0) {
 		vec4 w = texelFetch(words, d / SCALE, 0);
 		color = vec4(w.rgb, max(w.a, float(k.mask)));

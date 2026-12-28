@@ -144,8 +144,8 @@ network, and `ddrja`, never fully dumped. The gun game's aim isn't emulated, and
 
 Coin is Select, the test switch is R3 and Service is L3; the cabinet's own controls are on the
 D-pad and buttons in the order MAME has them, named in RetroArch's controls menu. The left stick works as the D-pad too
-(Left Stick as D-Pad), unless it's a wheel, a rod or a gun there. The picture is always the
-software renderer's, at the board's own resolution.
+(Left Stick as D-Pad), unless it's a wheel, a rod or a gun there. The boards draw with any of the renderers and at
+any internal resolution, as discs do, including the boards with 2 MB of VRAM.
 
 ## Building
 

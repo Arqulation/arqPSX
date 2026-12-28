@@ -19,7 +19,9 @@ struct Glr;
 
 // Creates the renderer on a gfx device. Use it only from the thread that uses the device. Returns NULL on
 // failure, with the reason in error.
-struct Glr* glrCreate(GfxDevice* device, int scale, char* error, size_t errorSize);
+// lines: VRAM's, 512 or (on the arcade boards with 2 MB of it) 1024
+struct Glr* glrCreate(GfxDevice* device, int scale, int lines, char* error, size_t errorSize);
+int glrLines(const struct Glr*);
 void glrDestroy(struct Glr*);
 GfxDevice* glrDevice(struct Glr*);
 
@@ -32,6 +34,7 @@ struct GlrState {
 	int blend;  // -1 opaque, 0-3 semi-transparent
 	uint32_t clut;  // the command's CLUT field
 	int skip;  // lines not drawn (480i, the field shown): -1 none, 0 even, 1 odd
+	bool blocks;  // the earlier chip's 4- and 8-bit textures kept in small blocks (gpu.c's inBlocks)
 };
 
 // An interpolated value (texture u, v; red, green, blue) as the GPU steps it: at VRAM pixel (x, y) it

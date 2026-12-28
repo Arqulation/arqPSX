@@ -805,7 +805,7 @@ static int glSkip(const struct Gpu* g) {
 
 static struct GlrState glState(const struct Gpu* g, int blend, int texMode, uint32_t clut) {
 	return (struct GlrState) { g->clipX0, g->clipY0, g->clipX1, g->clipY1, g->texPageX, g->texPageY, (uint32_t) texMode,
-		g->tww, g->twh, g->twx, g->twy, g->maskSet != 0, g->maskEval != 0, g->dither, blend, clut, glSkip(g) };
+		g->tww, g->twh, g->twx, g->twy, g->maskSet != 0, g->maskEval != 0, g->dither, blend, clut, glSkip(g), inBlocks(g, texMode) };
 }
 
 static void glTriangle(struct Gpu* g, struct GpuVertex* v, bool gouraud, bool textured, int blend, bool texMult, int texMode, uint32_t clut) {
@@ -2311,8 +2311,8 @@ static void glSetup(struct Glr* unused, void* arg) {
 	struct GfxHost* host = &s->gl->host;
 	struct Gpu* g = &s->gl->g;
 	GfxDevice* device = host->make(host->user, s->error, s->errorSize);
-	g->glr = device ? glrCreate(device, s->scale, s->error, s->errorSize) : NULL;
-	if (g->glr) glrUpload(g->glr, g->vram, 0, 0, 1024, 512, false);
+	g->glr = device ? glrCreate(device, s->scale, (int) g->rowMask + 1, s->error, s->errorSize) : NULL;
+	if (g->glr) glrUpload(g->glr, g->vram, 0, 0, 1024, (int32_t) g->rowMask + 1, false);
 	else if (device) host->drop(host->user, device);
 }
 
@@ -2386,7 +2386,7 @@ struct Glr* gpuGlFrame(struct Psx* p) {
 	if (cut < height) height -= cut; else top = 0;
 	if (across < width) width -= across; else left = 0;
 	if (g->displayMode & 0x10) left = left * 3 / 2;
-	uint32_t w[6] = { (g->displayX + (uint32_t) left) & 1023, (g->displayY + (uint32_t) top) & 511, (uint32_t) width, (uint32_t) height, (g->displayMode & 0x10) != 0, g->displayOff };
+	uint32_t w[6] = { (g->displayX + (uint32_t) left) & 1023, (g->displayY + (uint32_t) top) & g->rowMask, (uint32_t) width, (uint32_t) height, (g->displayMode & 0x10) != 0, g->displayOff };
 	glJob(p, JOB_FRAME, w, 6, 0);
 	glWait(gl);
 	return gl->g.glr;
@@ -3761,7 +3761,7 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 }
 
 static void glUploadAll(struct Glr* glr, void* arg) {
-	glrUpload(glr, arg, 0, 0, 1024, 512, false);
+	glrUpload(glr, arg, 0, 0, 1024, glrLines(glr), false);
 }
 
 #define GPU_STATE offsetof(struct Gpu, clut)

@@ -1384,7 +1384,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!arcade) psxRam8(psx, ram && !strcmp(ram, "8 MB"));
 	// The software renderer upscaled (to 4x), with one drawing thread
 	const char* drawing = optionValue(environ_cb, "arq_psx_renderer");
-	if (arcade || !drawing || !strcmp(drawing, "Software")) {  // (arcade boards: the software renderer for now)
+	if (!drawing || !strcmp(drawing, "Software")) {
 		int scale = scaleOption();
 		psx->softScale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
 		if (psx->softScale > 1) psx->gpuWorkers = 1;
@@ -1393,7 +1393,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	giveMemoryMap();
 	psx->fastBoot = psx->disc && isOn("arq_psx_fast_boot");
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) rumble.set_rumble_state = NULL;
-	const char* renderer = arcade ? NULL : optionValue(environ_cb, "arq_psx_renderer");  // (the GPU renderers draw a console's 1 MB of VRAM)
+	const char* renderer = optionValue(environ_cb, "arq_psx_renderer");
 	hw.context_type = RETRO_HW_CONTEXT_NONE;
 	// A frontend gives the core only the API its video driver uses (the app's Vulkan driver, by default,
 	// has no GL context for a core): the other GPU renderer then, before the software one, and either way
