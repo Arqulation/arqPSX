@@ -6,7 +6,7 @@
 #include "arcade/atapi.h"
 #include "arcade/files.h"
 #include "arcade/flash.h"
-#include "arcade/jvs.h"
+#include "arcade/pdrive.h"
 #include "arcade/namco.h"
 #include "arcade/ns10crypt.h"
 #include "arcade/ns10mp3.h"
@@ -119,7 +119,8 @@ struct Sys10 {
 	bool punches;            // a boxing game, with the pad below
 	struct PunchPad pad;
 	bool rolls;              // the football game, with the balls below
-	struct Jvs* jvs;         // the boards on the input board's JVS line, for the game that has them
+	struct PDrive* motor;    // the motor board on the input board's JVS line, for the game that has it
+	uint32_t motorHeld;      // (its punch buttons, as last seen)
 	struct Balls balls;
 };
 
@@ -257,11 +258,31 @@ static void ballsSent(uint8_t v) {
 	}
 	b->left = BALL_PACKET;
 }
-static void jvsSentByte(uint8_t v) {
-	jvsByte(owner->sys10->jvs, v);
+static void motorTo(void) {  // the motor board brought up to the input board's processor
+	struct Sys10* const s = owner->sys10;
+	int64_t const cycle = s->extra.at + s->extra.mcu.clock * 49 / 32;
+	if (cycle > s->motor->at) pdriveRun(s->motor, (cycle - s->motor->at) * 64 / 147);
 }
-static uint16_t jvsAnswer(void) {
-	return jvsTake(owner->sys10->jvs);
+// The punch buttons, the hardest first: how long the pad then takes past a sensor, in the board's units of 512 of its
+// clocks. The game scores 1500000 over that, in tenths of a kg, and takes 300 or less as no punch: about 200, 130 and 70 kg
+static void motorPunch(struct Psx* p, uint32_t held) {
+	struct Sys10* const s = p->sys10;
+	static const uint32_t buttons[3] = { SYS573_BUTTON1, SYS573_BUTTON2, SYS573_BUTTON3 };
+	static const uint16_t units[3] = { 750, 1150, 1500 };
+	extraTo(p);
+	for (int i = 0; i < 3; i++) if (held & ~s->motorHeld & buttons[i]) {
+		pdrivePunch(s->motor, PDRIVE_FLAG * 256 * PDRIVE_TICK / (units[i] * 512));
+		break;
+	}
+	s->motorHeld = held;
+}
+static void driveSent(uint8_t v) {
+	motorTo();
+	pdriveSend(owner->sys10->motor, v);
+}
+static uint16_t driveAnswer(void) {
+	motorTo();
+	return pdriveTake(owner->sys10->motor);
 }
 static uint16_t ballsAnswer(void) {
 	struct Balls* const b = &owner->sys10->balls;
@@ -361,6 +382,7 @@ static void h8Out(enum H8Port port, uint8_t v) {
 static void extraTo(struct Psx* p) {
 	struct Sys10* const s = p->sys10;
 	struct Extra* const e = &s->extra;
+	if (s->motor && p->cycles > s->motor->at) pdriveRun(s->motor, (p->cycles - s->motor->at) * 64 / 147);  // (14.7456 MHz)
 	if (!e->runs || p->cycles <= e->at) return;
 	if (s->io == NS10_EXIO) {
 		tmp95Run(&e->mcu, &s->mcuBus, (p->cycles - e->at) * 32 / 49);  // (22.1184 MHz)
@@ -682,6 +704,7 @@ void sys10Input(struct Psx* p, int player, uint32_t held) {
 	struct Sys10* const s = p->sys10;
 	s->held[player & 3] = held;
 	if (s->punches && !player) padPunch(p, held);
+	if (s->motor && !player) motorPunch(p, held);
 	enum { ROLL = 12 };  // (a frame, by the D-pad)
 	if (s->rolls) sys10Roll(p, player, held & SYS573_LEFT ? -ROLL : held & SYS573_RIGHT ? ROLL : 0, held & SYS573_UP ? -ROLL : held & SYS573_DOWN ? ROLL : 0);
 	if (s->io != NS10_MGEXIO) return;
@@ -713,8 +736,11 @@ bool sys10Expired(const struct Psx* p) {
 	return p->sys10->fedAt && p->cycles - p->sys10->fedAt > WATCHDOG_TIME;
 }
 void sys10Reset(struct Psx* p) {
-	if (p->sys10->jvs) jvsReset(p->sys10->jvs);
 	struct Sys10* const s = p->sys10;
+	if (s->motor) {
+		pdrivePower(s->motor);
+		s->motor->at = p->cycles;
+	}
 	atapiReset(&s->drive);
 	memset(s->nand, 0, sizeof s->nand);
 	flashReset(&s->flash);
@@ -797,11 +823,16 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 	s->rolls = !strcmp(machine, "ns10_nflclsfb");
 	if (s->rolls) s->mcuBus.send = ballsSent, s->mcuBus.receive = ballsAnswer;
 	if (!strcmp(machine, "ns10_kd2001")) {
-		s->jvs = calloc(1, sizeof *s->jvs);
-		if (!s->jvs) goto fail;
-		s->jvs->names[0] = "namco ltd.;P-DRIVE PCB;ver1.00;Stepping Motor Driver";
-		s->jvs->log = getenv("PSX_ARCLOG") != NULL;
-		s->mcuBus.send = jvsSentByte, s->mcuBus.receive = jvsAnswer, s->mcuBus.second = true;
+		const struct ArcMemory* const motorRom = arcMemory("pdrivecpu");
+		if (!motorRom || motorRom->size != 0x20000) {
+			snprintf(problem, size, "its motor board's program isn't there");
+			goto fail;
+		}
+		s->motor = calloc(1, sizeof *s->motor);
+		if (!s->motor) goto fail;
+		s->motor->rom = motorRom->data, s->motor->romSize = motorRom->size;
+		s->motor->log = getenv("PSX_ARCLOG") != NULL;
+		s->mcuBus.send = driveSent, s->mcuBus.receive = driveAnswer, s->mcuBus.second = true;
 	}
 	s->h8Bus = (struct H8Bus) { .rom = s->extra.ram, .romMask = EXTRA_RAM - 1, .written = true, .read = h8Read, .write = h8Write, .in = h8In, .out = h8Out };
 	const struct ArcMemory* const kept = arcMemory("exio:nvram");
@@ -834,7 +865,7 @@ bool sys10Start(struct Psx* p, char* problem, size_t size) {
 	return true;
 fail:
 	free(rom);
-	if (s) free(s->jvs);
+	if (s) free(s->motor);
 	free(s);
 	return false;
 }
@@ -843,7 +874,7 @@ void sys10Stop(struct Psx* p) {
 	spuSetBoard(NULL);
 	if (p->sys10->drive.disc) discClose(p->sys10->drive.disc);
 	ns10Mp3Free(p->sys10->mp3);
-	free(p->sys10->jvs);
+	free(p->sys10->motor);
 	free(p->sys10);
 	p->sys10 = NULL;
 	p->board = p->boardHigh = p->boardTop = false;
@@ -881,9 +912,10 @@ void sys10State(struct Psx* p, struct SaveState* s) {
 		b->pad.at = b->pad.at < 0 ? 0 : b->pad.at > PAD_TOP ? PAD_TOP : b->pad.at;
 		b->pad.movedAt = stateClamp(b->pad.movedAt, 0, p->cycles);
 	}
-	if (b->jvs) {
-		jvsState(b->jvs, s);
-		if (s->load && s->data) jvsLoaded(b->jvs, 0);
+	if (b->motor) {
+		pdriveState(b->motor, s);
+		STATE(s, b->motorHeld);
+		if (s->load && s->data) b->motor->at = stateClamp(b->motor->at, 0, p->cycles);
 	}
 	STATE(s, b->i2cBit);
 	STATE(s, b->i2cClock);

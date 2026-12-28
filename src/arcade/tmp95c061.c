@@ -98,6 +98,7 @@ static void nextComes(void) {
 	chip->receives = chip->comes ? byteTime() : 0;
 }
 static void serial(uint32_t clocks) {
+	if (!chip->receives && !chip->sends) nextComes();  // (an answer may come a while after what it answers)
 	if (chip->receives) {
 		if (chip->receives > clocks) chip->receives -= clocks;
 		else {
@@ -160,6 +161,7 @@ static void plan(void) {
 	if (chip->converts) next = chip->converts;
 	if (chip->sends && chip->sends < next) next = chip->sends;
 	if (chip->receives && chip->receives < next) next = chip->receives;
+	if (wires->send && !chip->receives && !chip->sends && byteTime() < next) next = byteTime();  // (and it's asked for, a byte's time apart)
 	for (int n = 0; run & 0x80 && n < 4; n++) {
 		if (!(run >> n & 1)) continue;
 		uint8_t const mode = chip->reg[n & 2 ? T23MOD : T01MOD], *match = &chip->reg[n & 2 ? TREG2 : TREG0];

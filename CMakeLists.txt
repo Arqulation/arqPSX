@@ -72,7 +72,7 @@ add_library(arq_psx STATIC
 	src/arcade/gv.c src/arcade/gq.c src/arcade/gqsound.c src/arcade/eeprom93.c src/arcade/flash.c src/arcade/namcos10.c src/arcade/ns10crypt.c src/arcade/tmp95c061.c src/arcade/ns10mp3.c
 	src/arcade/znqsound.c src/arcade/znfm.c src/arcade/znzoom.c src/arcade/zn68k.c src/arcade/znfifo.c src/arcade/zndisk.c src/arcade/znrax.c
 	src/arcade/qsoundstand.c
-	src/arcade/jvs.c src/arcade/cdxa.c src/arcade/sh7014.c
+	src/arcade/jvs.c src/arcade/pdrive.c src/arcade/cdxa.c src/arcade/sh7014.c
 	src/arcade/namco.c
 	src/arcade/reader.c
 	src/arcade/sets.c
