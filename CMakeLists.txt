@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.13)
 project(arqPSX C)
 
+# A Mac builds for the other kind of Mac too: the processor asked for, not this one's (one at a time)
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+	set(CMAKE_SYSTEM_PROCESSOR ${CMAKE_OSX_ARCHITECTURES})
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_EXTENSIONS ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -117,6 +122,10 @@ endif()
 add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/arcade.c)
 target_link_libraries(arq_psx_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+if(APPLE)
+	# The libretro API is all the core exports
+	target_link_options(arq_psx_libretro PRIVATE -Wl,-exported_symbol,_retro_*)
+endif()
 
 # A public-libretro-API regression using generated test ROMs (no user BIOS or games).
 add_executable(bios-options-test EXCLUDE_FROM_ALL tests/bios-options.c)
