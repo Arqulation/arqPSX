@@ -129,6 +129,17 @@ static unsigned threads(void) {
 	return count;
 }
 
+// Linux lists a joined thread for up to a millisecond more, so a count over the most allowed is taken
+// again for up to two seconds; a thread left running is still there then.
+static unsigned threadsLeft(unsigned most) {
+	unsigned count = threads();
+	for (int i = 0; count > most && i < 2000; i++) {
+		usleep(1000);
+		count = threads();
+	}
+	return count;
+}
+
 static void asset(const char* name, const void* data, size_t size) {
 	char path[4096];
 	snprintf(path, sizeof path, "%s/%s", folder, name);
@@ -172,10 +183,14 @@ int main(void) {
 		retro_unload_game();
 		hw.context_destroy();
 		if (!threaded) { fprintf(stderr, "SKIP: no EGL shared renderer thread\n"); return 77; }
-		unsigned count = threads();
 		// The first cycle warms the driver's own shader compiler/worker pool.
-		if (!cycle) baseline = count;
-		else if (count > baseline) {
+		if (!cycle) {
+			usleep(100000);
+			baseline = threads();
+			continue;
+		}
+		unsigned count = threadsLeft(baseline);
+		if (count > baseline) {
 			fprintf(stderr, "FAIL: hardware renderer survived game unload (cycle %u: %u threads, baseline %u)\n", cycle, count, baseline);
 			return 1;
 		}
