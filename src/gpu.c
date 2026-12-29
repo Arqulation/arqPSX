@@ -1444,6 +1444,7 @@ static void commandTransfer(struct Gpu* g, const uint32_t* cb, bool write) {
 	g->rwCurX = g->rwX;
 	g->rwCurY = g->rwY;
 	invalidateTexCache(g);
+	if (!write && g->glr) glrFinished(g->glr, (int32_t) g->rwX, (int32_t) g->rwY, (int32_t) g->rwW, (int32_t) g->rwH);
 	if (g->rwW && g->rwH) g->inCommand = write ? CMD_FBWRITE : CMD_FBREAD;
 }
 
@@ -2140,7 +2141,7 @@ void gpuSetGpuOnly(struct Psx* p, bool on) {
 // The GL renderer's side: a GPU of its own taking the same commands, its drawing going to GL. Its
 // VRAM only gets the CPU's writes, which go to GL whole. With a thread of its own, the commands go to
 // it through a ring (one writer, one reader), and calls to the renderer (glrX) run there too.
-enum { JOB_FRAME = 16, JOB_CALL, GL_JOBS = 4096 };
+enum { JOB_FRAME = 16, JOB_CALL, JOB_SHOWN, GL_JOBS = 4096 };
 
 struct GpuGl {
 	struct Gpu g;
@@ -2238,6 +2239,7 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 		glrPicture(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3], w[4], w[5]);
 		if (gl->host.frame) gl->host.frame(gl->host.user, glrDevice(g->glr), g->glr);
 		break;
+	case JOB_SHOWN: glrFinished(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3]); break;
 	case JOB_CALL: {
 		struct GlCall c;
 		memcpy(&c, w, sizeof c);
@@ -2435,16 +2437,34 @@ void gpuGlStop(struct Psx* p) {
 	p->gpuGl = NULL;
 }
 
+// The size of the picture shown, in pixels
+static void shownSize(const struct Psx* p, int32_t* width, int32_t* height) {
+	const struct Gpu* g = &p->gpu;
+	static const int32_t widths[4] = { 256, 320, 512, 640 };
+	*width = (g->displayMode & 0x40) ? 368 : widths[g->displayMode & 3];
+	*height = (int32_t) g->vEnd - (int32_t) g->vStart;
+	if (*height <= 0 || *height > (p->pal ? 288 : 240)) *height = p->pal ? 256 : 240;
+	*height <<= (g->displayMode & 0x24) == 0x24;
+}
+
+// The GPU renderer hears that the picture on show was finished, every frame, whether the frontend shows it
+// or not (run-ahead, frame skip), so what's drawn next never depends on that.
+static void glShown(struct Psx* p) {
+	const struct Gpu* g = &p->gpu;
+	if (g->displayOff) return;
+	int32_t width, height;
+	shownSize(p, &width, &height);
+	uint32_t w[4] = { g->displayX & 1023, g->displayY & g->rowMask, (uint32_t) width, (uint32_t) height };
+	glJob(p, JOB_SHOWN, w, 4, 0);
+}
+
 struct Glr* gpuGlFrame(struct Psx* p) {
 	struct GpuGl* gl = p->gpuGl;
 	if (!gl) return NULL;
 	const struct Gpu* g = &p->gpu;
-	static const int32_t widths[4] = { 256, 320, 512, 640 };
-	int32_t width = (g->displayMode & 0x40) ? 368 : widths[g->displayMode & 3];
-	int32_t height = (int32_t) g->vEnd - (int32_t) g->vStart;
-	if (height <= 0 || height > (p->pal ? 288 : 240)) height = p->pal ? 256 : 240;
+	int32_t width, height;
+	shownSize(p, &width, &height);
 	int interlace = (g->displayMode & 0x24) == 0x24;
-	height <<= interlace;
 	// The line and pixel offsets cut the picture's edges
 	int32_t top = p->cropLines[0] << interlace, cut = top + (p->cropLines[1] << interlace), left = p->cropDots[0], across = left + p->cropDots[1];
 	if (cut < height) height -= cut; else top = 0;
@@ -3498,6 +3518,7 @@ static void runLines(struct Psx* p, int64_t sys) {
 		}
 		if (g->scanline == g->vEnd && !g->inVblank) {
 			showField(p);  // (before the game hears of it and draws the next)
+			if (p->gpuGl) glShown(p);
 			g->inVblank = true;
 			g->curYOffset = 0;
 			g->fieldReadout = (g->displayMode & 0x24) == 0x24 ? !g->field : false;

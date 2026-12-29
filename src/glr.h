@@ -76,6 +76,12 @@ void glrUploaded(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_
 struct Texrep;
 void glrTexrep(struct Glr*, struct Texrep* t);
 
+// A rectangle was shown, copied from or read by the CPU, so what's in it is a finished picture. A game that
+// draws every frame into one area (or 480i a field at a time) starts the next one after that, with no depth
+// yet. Where it's still drawing, polygons drawn from then on are in the order the game gives them, as they
+// are without the depth buffer.
+void glrFinished(struct Glr*, int32_t x, int32_t y, int32_t w, int32_t h);
+
 // Draws everything and makes the picture: VRAM's displayed area (width by height VRAM pixels from
 // x, y; for 24-bit, width is in picture pixels), or black with the display off.
 void glrPicture(struct Glr*, int32_t x, int32_t y, int32_t width, int32_t height, bool mode24, bool off);
