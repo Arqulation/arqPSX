@@ -70,7 +70,7 @@ L2; the sniper games' rifle aims as a light gun does, with the sensor at its sco
 as a cabinet by itself. `truckk` and `ujlnow` have a board with a CD-ROM drive, whose CHD goes in a folder of the set's name beside the
 zip; `truckk` shows colour bars for half a minute while it tries its controls. `technodr` and `aplarail` have their controls on a serial line: the
 first is a wheel, a pedal (R2) and a brake (L2), the second a lever, the left stick, pulled towards you to go. Two early versions,
-`tektagtja3` and `tektagtjb`, stop as they start.
+`tektagtja3` and `tektagtjb`, stop as they start, as the dumps of their programs are bad.
 
 Sony's ZN-1 and ZN-2 boards run with Tecmo's, Capcom's, Taito's, Raizing's, Atlus's, Video System's, Acclaim's and Atari's ROM boards, from the set's zip with its parent's
 and its board's BIOS set (`coh1002m`, `coh1000c`, `coh3002c`, `coh1000t`, `coh1002e`, `coh1001l`, `coh1002v`, `coh1000a` or `coh1000w`), where the security chips' keys are. Capcom's have
@@ -79,7 +79,7 @@ stand-in is used. Some of Taito's start in their test menu the first
 time, as their settings are empty: choose EXIT there, and wait for the board to restart. Acclaim's `jdredd` and Atari's
 `primrag2` run from a hard disk: put its `.chd` in a folder with the set's name beside the zip. What they write to it goes to the settings' file, not
 to the disk's. The first time, `jdredd` says its settings can't be read: press START.
-It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex` runs from its ROMs, with its own sound board. `bam2` and `beastrzrb` aren't there yet.
+It is played with light guns, and reloads with a shot beside the screen (or a gun's Reload button). `nbajamex` runs from its ROMs, with its own sound board. `bam2`, `bam2a` and `beastrzrb` don't run: some of their chips were never dumped.
 
 Taito's G-NET runs from its card: open the CHD in the folder with the set's name, with `coh3002t.zip` (or `coh1002t.zip` for the oldest) beside
 that folder or in the system folder. The first time, the game copies itself from the card into the board's flash, for a minute or two; that's kept
