@@ -160,7 +160,11 @@ struct Glr* glrCreate(GfxDevice* device, int scale, int lines, char* error, size
 	                                                                       .constantBytes = sizeof(struct BlitConstants), .specs = 3,
 	                                                                       .name = "arqPSX's blit" })
 	                  : NULL;
-	r->fetchAll = glrFetch < 0 ? gfxCaps(device)->gl : glrFetch > 0;
+	// (Mesa's freedreno, whose names are FD and the GPU's number, reads old pixels at times when it draws in
+	// tiles, whatever it's told to wait for: seen on an Adreno 650, a few hundred pixels another way each run.
+	// An Adreno 613 doesn't, and loses about 1% of its speed at most)
+	const struct GfxCaps* caps = gfxCaps(device);
+	r->fetchAll = glrFetch < 0 ? caps->gl && strncmp(caps->renderer, "FD", 2) != 0 : glrFetch > 0;
 	if (r->blit && gfxCaps(device)->framebufferFetch) {
 		r->fetch = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(fetch_draw_frag),
 		                                                              .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TARGET }, .specs = 4,
