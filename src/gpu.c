@@ -3303,6 +3303,9 @@ static void outputLine(struct Psx* p) {
 		xs = 0;
 	}
 	if (xe > dmw) xe = dmw;
+	// (a range wholly left or right of the picture shows none of it: kept inside, for the lines' clearing)
+	if (xs > dmw) xs = dmw;
+	if (xe < xs) xe = xs;
 	if (g->inVblank || g->displayOff) xs = xe = 0;
 	g->lineWidth[line] = g->lineWidth[line ^ (interlace && g->progressive)] = dmw - dmpa * 2;
 	bool mode24 = g->displayMode & 0x10;
