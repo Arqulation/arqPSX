@@ -3182,11 +3182,12 @@ static void outputPixels(uint32_t* restrict dest, const uint16_t* restrict src, 
 	}
 }
 
-// 15-bit pixels to RGB565 (green's 5 bits widened to 6).
+// 15-bit pixels to RGB565 (green's 5 bits widened to 6), in 16 bits throughout so that the compiler's
+// vectors take twice the pixels.
 static void outputPixels565(uint16_t* restrict dest, const uint16_t* restrict src, int32_t n) {
 	for (int32_t x = 0; x < n; x++) {
-		uint32_t v = src[x], green = v >> 5 & 0x1F;
-		dest[x] = (uint16_t) ((v & 0x1F) << 11 | green << 6 | (green >> 4) << 5 | (v >> 10 & 0x1F));
+		uint16_t v = src[x];
+		dest[x] = (uint16_t) (v << 11 | (v & 0x3E0) << 1 | (v >> 4 & 0x20) | (v >> 10 & 0x1F));
 	}
 }
 
