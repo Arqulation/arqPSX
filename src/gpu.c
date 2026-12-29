@@ -312,6 +312,13 @@ ALWAYS V16 vsel(V16 m, V16 a, V16 b) {
 	return (a & m) | (b & ~m);
 }
 
+// Whether a mask of 8 has every lane, so nothing of what's under it is kept.
+ALWAYS bool allSet(V16 m) {
+	uint64_t half[2];
+	memcpy(half, &m, sizeof half);
+	return (half[0] & half[1]) == ~0ull;
+}
+
 ALWAYS V16 clamp31(S16 v) {
 #if defined(__aarch64__)
 	return (V16) vminq_s16(vmaxq_s16((int16x8_t) v, vdupq_n_s16(0)), vdupq_n_s16(31));
@@ -501,8 +508,8 @@ ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart
 			} else {
 				fore = 0x8000 | c0 >> 3 | (c1 >> 3) << 5 | (c2 >> 3) << 10;
 			}
-			V16 bg;
-			memcpy(&bg, dest, sizeof bg);
+			V16 bg = {};
+			if (blend >= 0 || maskEval || !allSet(active)) memcpy(&bg, dest, sizeof bg);
 			bg = finish(g, fore, active, bg, blend, maskEval, textured);
 			memcpy(dest, &bg, sizeof bg);
 			dest += 8;
@@ -1026,8 +1033,8 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 						active = (V16) (fore != 0);
 						if (texMult) fore = modulate(fore, c0, c1, c2, (S16) {});
 					}
-					V16 bg;
-					memcpy(&bg, dest, sizeof bg);
+					V16 bg = {};
+					if (blend >= 0 || maskEval || !allSet(active)) memcpy(&bg, dest, sizeof bg);
 					bg = finish(g, fore, active, bg, blend, maskEval, textured);
 					memcpy(dest, &bg, sizeof bg);
 				}
