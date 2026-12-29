@@ -338,6 +338,8 @@ struct SaveState {
 	size_t pos;
 	bool load;
 	uint32_t version;  // the layout's: 0 the current one, else an older one being loaded
+	bool narrow;  // one a 32-bit build saved, before 1.4.1: its GPU part has a 32-bit pointer and padding
+	size_t cyclesAt, gpuAt;  // where the CPU's cycle and the GPU's part (after VRAM) are
 };
 
 static inline void stateBytes(struct SaveState* s, void* v, size_t n) {
@@ -526,6 +528,8 @@ int64_t gpuNextEvent(struct Psx* p);
 // The part of gpuPicture's picture the game's display area covers.
 void gpuDisplayArea(struct Psx* p, int* x, int* y, int* width, int* height);
 void gpuState(struct Psx* p, struct SaveState* s);
+// Whether the GPU part at data (size bytes left there) reads as one of that layout, at that cycle.
+bool gpuStateIs(const uint8_t* data, size_t size, bool narrow, int64_t cycles);
 uint32_t gpuDotClock(struct Psx* p);
 
 // sio.c
