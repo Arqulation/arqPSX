@@ -96,8 +96,15 @@ static inline bool hiresMine(const struct Gpu* g, int32_t y) {
 	return g->hiresParts < 2 || ((y & 511) >> 4) % g->hiresParts == g->hiresPart;
 }
 
+// And of the native VRAM: the same rows, or in Exact all of it the first's, as the texture cache holds
+// what the rows before left in it.
+static inline bool nativeMine(const struct Gpu* g, int32_t y) {
+	return g->roughTime ? hiresMine(g, y) : !g->hiresPart;
+}
+
 static inline bool hiresAny(const struct Gpu* g, int32_t y0, int32_t y1) {
 	if (g->hiresParts < 2) return true;
+	if (!g->roughTime) return nativeMine(g, y0);
 	if (y1 - y0 >= 16 * g->hiresParts) return true;
 	for (int32_t c = y0 >> 4; c <= y1 >> 4; c++) {
 		if ((c & 31) % g->hiresParts == g->hiresPart) return true;
@@ -369,7 +376,7 @@ ALWAYS bool texOverlap(struct Gpu* g, int texMode, int y, int32_t x, int32_t w) 
 ALWAYS void drawSpan(struct Gpu* g, bool hires, bool draw, int y, int32_t xStart, int32_t xBound, struct Interp ig, const struct Deltas* d,
                      bool gouraud, bool textured, int blend, bool texMult, int texMode, bool maskEval) {
 	if (lineSkip(g, hires ? y / g->hiresScale : y) || (hires && !hiresMine(g, y / g->hiresScale))) return;
-	if (!hires && draw && ((g->drawParity >= 0 && (y & 1) != g->drawParity) || !hiresMine(g, y))) return;
+	if (!hires && draw && ((g->drawParity >= 0 && (y & 1) != g->drawParity) || !nativeMine(g, y))) return;
 	int32_t xAdjust = xStart, w = xBound - xStart, x = hires ? xStart : sx11(xStart);
 	int32_t clipX0 = hires ? g->clipX0 * g->hiresScale : g->clipX0, clipX1 = hires ? (g->clipX1 + 1) * g->hiresScale - 1 : g->clipX1;
 	if (x < clipX0) {
@@ -1013,7 +1020,7 @@ ALWAYS void drawSprite(struct Gpu* g, bool draw, int32_t x0, int32_t y0, int32_t
 	if (yb > g->clipY1 + 1) yb = g->clipY1 + 1;
 	for (int32_t y = ys; y < yb; y++) {
 		uint8_t ur = u;
-		if (!lineSkip(g, y) && !(draw && ((g->drawParity >= 0 && (y & 1) != g->drawParity) || !hiresMine(g, y)))) {
+		if (!lineSkip(g, y) && !(draw && ((g->drawParity >= 0 && (y & 1) != g->drawParity) || !nativeMine(g, y)))) {
 			if (xb > xs) {
 				int32_t t = xb - xs;
 				if (blend >= 0 || maskEval) t += (((xb + 1) & ~1) - (xs & ~1)) >> 1;
@@ -1271,7 +1278,7 @@ static void drawLine(struct Gpu* g, struct LinePoint* pts, bool gouraud, int ble
 			} else {
 				pix |= (r >> 3) | (gr >> 3) << 5 | (b >> 3) << 10;
 			}
-			if (x >= g->clipX0 && x <= g->clipX1 && y >= g->clipY0 && y <= g->clipY1 && (g->drawParity < 0 || (y & 1) == g->drawParity) && hiresMine(g, y)) {
+			if (x >= g->clipX0 && x <= g->clipX1 && y >= g->clipY0 && y <= g->clipY1 && (g->drawParity < 0 || (y & 1) == g->drawParity) && nativeMine(g, y)) {
 				linePlot(g, blend, maskEval, x, y, pix);
 			}
 		}
@@ -1361,7 +1368,7 @@ static void commandFill(struct Gpu* g, const uint32_t* cb) {
 		int32_t yy = (y + dy) & g->rowMask;
 		if (lineSkip(g, yy)) continue;
 		g->drawTime -= (w >> 3) + 9;
-		if ((g->drawParity >= 0 && (yy & 1) != g->drawParity) || !hiresMine(g, yy)) continue;
+		if ((g->drawParity >= 0 && (yy & 1) != g->drawParity) || !nativeMine(g, yy)) continue;
 		if (!g->drawPixels) continue;
 		uint16_t* row = &g->vram[yy * 1024];
 		if (dx + w <= 1024) {
@@ -1497,6 +1504,7 @@ struct GpuJob {
 	uint8_t pgxpCount;  // the GL renderer's: the polygon's precise vertices
 	struct PgxpVertex pgxp[3];
 	uint8_t owner;  // a line's: who draws it (LINE_*), the emulation taking it at a frame's end
+	bool whole;  // with more drawing threads: the first draws all of it, as it may read what it draws
 	uint32_t after;  // upscaled with more drawing threads: the job all of them finish before this one starts
 };
 
@@ -1509,7 +1517,8 @@ enum { LINE_FREE, LINE_EMULATION, LINE_DRAWING, LINE_DONE };
 // round. It helps where drawing holds the emulation up and costs a little elsewhere.
 // The drawing threads: one; two drawing every other line, neither starting a job before the other has
 // finished the one before; or, upscaled, up to four, each drawing its share of the rows (by VRAM row)
-// of both VRAMs, waiting only for the jobs whose rows a job reads or writes over (copies, which cross
+// of both VRAMs (in Exact the first all of the native one), waiting only for the jobs whose rows a job
+// reads or writes over (copies, and primitives that may read what they draw, which cross
 // the shares, are the first's).
 enum { DRAWERS = 4 };
 
@@ -1540,9 +1549,11 @@ struct GpuThread {
 	int64_t waited, busy, frameFrom, before;
 	// Upscaled with more drawing threads, by tiles of VRAM (64 by 32): the jobs that last read them
 	// (as textures, CLUTs or a copy's source), wrote them, and wrote them across the threads' shares
-	// (copies); the textured polygon's tiles, for its quad's second triangle, and a VRAM write's
-	uint32_t lastRead[256], lastWrite[256], lastCross[256];
+	// (copies, and what the first draws whole), and made picture lines of them; the textured polygon's tiles, for its quad's second triangle, and a VRAM write's
+	uint32_t lastRead[256], lastWrite[256], lastCross[256], lastLine[256];
+	uint32_t rowLine[LINES];  // (and the job that made each picture row last, as another thread may make it next)
 	uint64_t quadReads[4], writeTiles[4];
+	bool quadWhole;  // (and whether the quad's first triangle was drawn whole)
 	_Alignas(64) char pad;
 	uint32_t* frame;
 	uint16_t* hires;  // upscaled: the high-resolution VRAM and its pictures
@@ -1699,6 +1710,8 @@ static void publish(struct GpuThread* t) {
 	if (++t->queued % 8 == 0) passOn(t);
 }
 
+static void jobAfter(struct Psx* p, struct GpuThread* t, struct GpuJob* j, int type, const uint32_t* w, uint32_t cc);
+
 static void flushWrites(struct Psx* p) {
 	struct GpuThread* t = p->gpuThread;
 	if (!t->writeCount) return;
@@ -1711,6 +1724,8 @@ static void flushWrites(struct Psx* p) {
 	t->rowFrom[t->queued % JOBS] = t->writeFrom;
 	t->rows[t->queued % JOBS] = t->writeRows ? t->writeRows : 512;
 	t->writeCount = 0;
+	j->whole = false;
+	if (t->drawers > 1 && t->g.hires) jobAfter(p, t, j, JOB_VRAM_WRITE, j->w, 0);
 	publish(t);
 }
 
@@ -1789,15 +1804,51 @@ static void textureTiles(uint64_t* m, uint32_t tpage, uint32_t clut) {
 	if (mode < 2) rectTiles(m, (clut & 0x3F) * 16, (clut >> 6) & 0x1FF, mode ? 256 : 16, 1);
 }
 
+// Whether a primitive may read what it draws: its texture page or CLUT within the drawing area. Shared
+// out by lines, what one drawing thread reads would depend on how far the others are, where the console
+// has drawn each line before the next; so the first drawing thread draws all of it.
+static bool readsItself(const struct Gpu* g, struct GpuThread* t, int type, const uint32_t* w, uint32_t cc) {
+	if (type == JOB_QUAD) return t->quadWhole;
+	if (type != JOB_COMMAND || cc < 0x20 || cc >= 0x80 || (cc & 0xE0) == 0x40) return false;
+	bool whole = false;
+	if ((cc & 4) && g->clipX0 <= g->clipX1 && g->clipY0 <= g->clipY1) {
+		int32_t mode = g->texMode < 2 ? (int32_t) g->texMode : 2, rows = (int32_t) g->rowMask + 1;
+		int32_t x = (int32_t) (g->texPageX & 1023), y = (int32_t) (g->texPageY & g->rowMask), width = 64 << mode;
+		// (each from the drawing area's corner, wrapping as VRAM does)
+		int32_t w0 = g->clipX1 - g->clipX0 + 1, h0 = g->clipY1 - g->clipY0 + 1;
+		int32_t dx = (x - g->clipX0) & 1023, dy = (y - g->clipY0) & (rows - 1);
+		whole = (dx < w0 || dx + width > 1024) && (dy < h0 || dy + 256 > rows);
+		if (!whole && mode < 2) {
+			uint32_t clut = w[2] >> 16;
+			dx = (int32_t) (((clut & 0x3F) * 16 - (uint32_t) g->clipX0) & 1023);
+			dy = (int32_t) (((clut >> 6) - (uint32_t) g->clipY0) & (uint32_t) (rows - 1));
+			whole = (dx < w0 || dx + (mode ? 256 : 16) > 1024) && dy < h0;
+		}
+	}
+	t->quadWhole = whole;
+	return whole;
+}
+
 // What a job waits for, upscaled with more drawing threads: the last writes of the tiles it reads,
-// the last reads and copies of the tiles it writes, and for a copy every write of its tiles.
+// the last reads and copies of the tiles it writes, and for a copy (or what the first draws whole) every
+// write of its tiles and every picture line made of them. A line is made by the thread whose row it is,
+// so it waits only for what crossed the shares.
 static void jobAfter(struct Psx* p, struct GpuThread* t, struct GpuJob* j, int type, const uint32_t* w, uint32_t cc) {
 	const struct Gpu* g = &p->gpu;
 	uint32_t i = t->queued, after = i - JOBS;
 	uint64_t reads[4] = { 0 }, writes[4] = { 0 };
 	bool copy = type == JOB_COMMAND && cc >= 0x80 && cc < 0xA0;
+	bool cross = copy || j->whole;  // (drawn across the threads' shares)
 	bool primitive = type == JOB_QUAD || type == JOB_POLYLINE || (type == JOB_COMMAND && cc >= 0x20 && cc < 0x80);
-	if (type == JOB_QUAD) {
+	uint64_t line[4] = { 0 };
+	if (type == JOB_LINE) {
+		uint32_t* row = &t->rowLine[w[0] / FB_WIDTH];
+		if ((int) (*row - after) > 0) after = *row;
+		*row = i;
+		// (a 24-bit one is made of the native VRAM, which in Exact is another thread's)
+		if (w[6] & 1) rectTiles(reads, w[5] >> 1, w[1], (w[3] - w[2]) * 3 / 2 + 2, 1);
+		else rectTiles(line, w[5] >> 1, w[1], w[3] - w[2], 1);
+	} else if (type == JOB_QUAD) {
 		memcpy(reads, t->quadReads, sizeof reads);
 	} else if (copy) {
 		uint32_t cw = w[3] & 0x3FF ? w[3] & 0x3FF : 1024, ch = (w[3] >> 16) & 0x1FF ? (w[3] >> 16) & 0x1FF : 512;
@@ -1820,26 +1871,31 @@ static void jobAfter(struct Psx* p, struct GpuThread* t, struct GpuJob* j, int t
 		rectTiles(writes, (uint32_t) g->clipX0, (uint32_t) g->clipY0, (uint32_t) (g->clipX1 - g->clipX0 + 1), (uint32_t) (g->clipY1 - g->clipY0 + 1));
 	}
 	for (int k = 0; k < 4; k++) {
-		for (uint64_t r = reads[k] | writes[k]; r; r &= r - 1) {
+		for (uint64_t r = reads[k] | writes[k] | line[k]; r; r &= r - 1) {
 			int b = k * 64 + __builtin_ctzll(r);
-			uint32_t c[4] = { after, after, after, after };
+			uint32_t c[5] = { after, after, after, after, after };
 			if (reads[k] >> (b & 63) & 1) c[0] = t->lastWrite[b];
+			if (line[k] >> (b & 63) & 1) c[2] = t->lastCross[b];
 			if (writes[k] >> (b & 63) & 1) {
 				c[1] = t->lastRead[b];
 				c[2] = t->lastCross[b];
-				if (copy) c[3] = t->lastWrite[b];
+				if (cross) {
+					c[3] = t->lastWrite[b];
+					c[4] = t->lastLine[b];
+				}
 			}
-			for (int n = 0; n < 4; n++) {
+			for (int n = 0; n < 5; n++) {
 				if ((int) (c[n] - after) > 0) after = c[n];
 			}
 		}
 	}
 	for (int k = 0; k < 4; k++) {
 		for (uint64_t r = reads[k]; r; r &= r - 1) t->lastRead[k * 64 + __builtin_ctzll(r)] = i;
+		for (uint64_t r = line[k]; r; r &= r - 1) t->lastLine[k * 64 + __builtin_ctzll(r)] = i;
 		for (uint64_t r = writes[k]; r; r &= r - 1) {
 			int b = k * 64 + __builtin_ctzll(r);
 			t->lastWrite[b] = i;
-			if (copy) t->lastCross[b] = i;
+			if (cross) t->lastCross[b] = i;
 		}
 	}
 	j->after = after;
@@ -1881,6 +1937,7 @@ static void queueJob(struct Psx* p, int type, const uint32_t* w, int len, uint32
 	j->owner = LINE_FREE;
 	memcpy(j->w, w, (size_t) len * 4);
 	jobRows(p, type, w, cc, &t->rowFrom[t->queued % JOBS], &t->rows[t->queued % JOBS]);
+	j->whole = t->drawers > 1 && readsItself(&p->gpu, t, type, w, cc);
 	if (t->drawers > 1 && t->g.hires) jobAfter(p, t, j, type, w, cc);
 	publish(t);
 }
@@ -2517,7 +2574,7 @@ static void hiresBlock(struct Gpu* g, uint32_t x, uint32_t y, uint16_t value) {
 static inline bool vramPut(struct Gpu* g, uint16_t v, bool write) {
 	uint16_t* d = &VRAM(g, g->rwCurX, g->rwCurY);
 	if (write && g->hires) hiresBlock(g, g->rwCurX & 1023, g->rwCurY & g->rowMask, v);
-	if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = v | g->maskSet;
+	if (write && g->drawPixels && nativeMine(g, (int32_t) g->rwCurY) && !(*d & g->maskEval)) *d = v | g->maskSet;
 	g->rwCurX++;
 	if (g->rwCurX == g->rwX + g->rwW) {
 		g->rwCurX = g->rwX;
@@ -2546,7 +2603,7 @@ static void vramWriteWords(struct Gpu* g, const uint32_t* w, uint32_t n, bool wr
 				if (g->rwCurY + 1 == g->rwY + g->rwH) break;
 				count = rowLeft;
 			}
-			if (write && g->drawPixels && hiresMine(g, (int32_t) g->rwCurY)) {
+			if (write && g->drawPixels && nativeMine(g, (int32_t) g->rwCurY)) {
 				uint16_t* row = &g->vram[(g->rwCurY & g->rowMask) * 1024];
 				uint32_t x = g->rwCurX & 1023;
 				uint16_t const maskEval = g->maskEval, maskSet = g->maskSet;
@@ -2817,6 +2874,8 @@ static void drawLoop(struct GpuThread* t, int id) {
 		for (unsigned i = head; i != tail; i++) {
 			const struct GpuJob* j = &t->jobs[i % JOBS];
 			uint32_t done = t->g.hires ? j->after + 1 : i;
+			// (one the first draws whole: the others take its CLUT, as they keep their own, before it draws)
+			if (j->whole && id == 0) done = i + 1;
 			for (int k = 0; k < t->drawers; k++) {
 				int spins = 0;
 				while (k != id && (int) (atomic_load(&t->drawer[k].progress) - done) < 0) {
@@ -2956,7 +3015,8 @@ static void startDrawThread(struct Psx* p) {
 		}
 		// The others: every other line, or (upscaled) their share of the high-resolution VRAM only
 		if (t->drawers == 2 && !t->g.hires) t->g.drawParity = 0;
-		for (int b = 0; b < 256; b++) t->lastRead[b] = t->lastWrite[b] = t->lastCross[b] = t->queued - JOBS;
+		for (int b = 0; b < 256; b++) t->lastRead[b] = t->lastWrite[b] = t->lastCross[b] = t->lastLine[b] = t->queued - JOBS;
+		for (int y = 0; y < LINES; y++) t->rowLine[y] = t->queued - JOBS;
 		for (int i = 1; i < t->drawers; i++) {
 			struct Gpu* o = t->others[i - 1];
 			*o = t->g;
@@ -3735,6 +3795,14 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 	g->displayY = j->displayY;
 	g->fieldReadout = j->fieldReadout;
 	const uint32_t* w = j->w;
+	int8_t const parity = g->drawParity;
+	int const part = g->hiresPart, parts = g->hiresParts;
+	if (j->whole) {
+		// (every line the first's, and none another's)
+		if (parity >= 0) g->drawParity = id ? 2 : -1;
+		else if (id) g->hiresPart = parts;
+		else g->hiresParts = 1;
+	}
 	if (g->hires && (j->type == JOB_QUAD || j->type == JOB_POLYLINE || (j->type == JOB_COMMAND && (j->cc == 0x02 || (j->cc >= 0x20 && j->cc < 0xA0))))) {
 		hiresRun(g, j);
 	}
@@ -3769,6 +3837,9 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 		else g->texDisableAllowChange = w[0] & 1;
 		break;
 	}
+	g->drawParity = parity;
+	g->hiresPart = part;
+	g->hiresParts = parts;
 }
 
 static void glUploadAll(struct Glr* glr, void* arg) {
