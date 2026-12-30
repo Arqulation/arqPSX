@@ -33,7 +33,7 @@ static struct Psx* start(int mode, bool pal) {
 }
 
 static void show(struct Psx* p, uint32_t displayMode) {
-	uint16_t* vram = gpuVram(p);
+	uint16_t* vram = (uint16_t*) gpuVram(p);
 	for (uint32_t i = 0; i < 1024 * 512; i++) vram[i] = (uint16_t) ((i >> 10) * 61 + (i & 1023) * 7 + 0x421) & 0x7FFF;
 	busWrite32(p, GP1, 0x03000000);                      // display on
 	busWrite32(p, GP1, 0x05000000);                      // from VRAM's corner
