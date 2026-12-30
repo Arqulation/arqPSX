@@ -802,6 +802,12 @@ bool jitRuns(const struct Psx* p) {
 	return j && !(j->ops && p->mode == MODE_EXACT);
 }
 
+// Whether the ROM's uncached code is left to the interpreter, which has Exact's timing for it.
+bool jitLeavesRom(const struct Psx* p) {
+	const struct Jit* j = p->jit;
+	return j && j->ops && p->mode == MODE_FAST;
+}
+
 void jitFree(struct Psx* p) {
 	struct Jit* j = p->jit;
 	if (!j) return;

@@ -109,7 +109,7 @@ L(Slow):
 L(Line): {
 	// The end of a line: the next one's first instruction, when it's there
 	uint32_t const pc = op->pc;
-	struct DecodedLine* const line = p->lines[pc >> 4 & 255];
+	struct DecodedLine* const line = lines[pc >> 4 & 255];
 	if (__builtin_expect(line->at == pc + 1, 1)) {
 		struct Decoded* first = line->op;
 		if (slot == op) {
@@ -127,6 +127,10 @@ L(Miss): {
 	// The line filled, then the instruction where it is in it, and the one after, whose line may have gone
 	uint32_t const pc = op->pc, after = next->pc;
 	int cost;
+	if (rom && !uncachedRom(p, pc)) {
+		if (WAY == LOADED_WAY) goto leave;
+		goto leaveNone;
+	}
 	struct DecodedLine* const line = fillLine(p, pc, &cost, ways);
 	if (!line) STEP;
 	if (cost) {

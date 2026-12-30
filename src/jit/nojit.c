@@ -17,6 +17,10 @@ bool jitRuns(const struct Psx* p) {
 	return false;
 }
 
+bool jitLeavesRom(const struct Psx* p) {
+	return false;
+}
+
 void jitFree(struct Psx* p) {
 }
 

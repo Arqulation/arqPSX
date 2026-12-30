@@ -459,6 +459,7 @@ void cpuJitDivide(struct Psx* p, uint32_t s, uint32_t t, int sign);
 bool jitCreate(struct Psx* p);
 bool jitCreateOps(struct Psx* p);  // the interpreter's blocks, for the Fast and Balanced modes
 bool jitRuns(const struct Psx* p);
+bool jitLeavesRom(const struct Psx* p);
 void jitFree(struct Psx* p);
 void jitClaimFaults(struct Psx* p);
 void jitFlush(struct Psx* p);

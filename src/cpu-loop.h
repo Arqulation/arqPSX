@@ -271,11 +271,22 @@ static inline bool plainRun(const struct Psx* p) {
 
 #include "cpu-laps.h"
 
-static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until) {
+// Whether pc is in the BIOS's ROM where it's run uncached.
+static inline bool uncachedRom(const struct Psx* p, uint32_t pc) {
+	return pc - 0xBFC00000 < p->romSize;
+}
+
+// Lines with nothing in them, for the loop to stay out of the cached ones.
+static struct DecodedLine noLine;
+static struct DecodedLine* noLines[256];
+
+// With rom only while the CPU runs the ROM uncached: the blocks have the rest (jit/ops/backend.c).
+static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until, bool rom) {
 #define KIND_WAYS(name) { &&clean##name - &&cleanSlow, &&loaded##name - &&cleanSlow, &&hiding##name - &&cleanSlow },
 	static const int32_t ways[KIND_COUNT][3] = { KINDS(KIND_WAYS) };
 #undef KIND_WAYS
 	struct Cpu* const c = &p->cpu;
+	struct DecodedLine* const* const lines = rom ? noLines : p->lines;
 	// A place that isn't decoded, for a jump to go to, and the instruction after it
 	struct Decoded away[2] = { 0 };
 	memcpy(away[0].way, ways[K_Miss], sizeof away[0].way);
@@ -286,10 +297,13 @@ static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until) {
 	uint32_t hidden, which, loadReg, loadValue;
 	int64_t cycles, limit;
 
+	for (int i = 0; rom && !noLines[255] && i < 256; i++) noLines[i] = &noLine;
+
 again:
 	p->laps.to = 1;
 	if (p->cycles >= until) return;
 	if (p->cycles >= p->nextEvent) psxEvents(p);
+	if (rom && !uncachedRom(p, c->pc)) return;
 	limit = p->nextEvent < until ? p->nextEvent : until;
 	cycles = p->cycles;
 	// (a delay slot too: slot tells one by the jump before it, which the loop has to have run)
@@ -301,7 +315,7 @@ again:
 
 #define FIND(result, address) do { \
 		uint32_t const to = (address); \
-		struct DecodedLine* const line = p->lines[to >> 4 & 255]; \
+		struct DecodedLine* const line = lines[to >> 4 & 255]; \
 		if (__builtin_expect(line->at == (to & ~0xCu) + 1, 1)) { \
 			result = &line->op[to >> 2 & 3]; \
 		} else { \

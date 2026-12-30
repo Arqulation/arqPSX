@@ -925,12 +925,17 @@ int cpuJitLoad(struct Psx* p, uint32_t pc, uint32_t instr, int delay) {
 void cpuRun(struct Psx* p, int64_t until) {
 	bool const blocks = jitRuns(p);
 	if (!blocks && plainRun(p)) {
-		cpuLoop(p, until);
+		cpuLoop(p, until, false);
 		return;
 	}
+	bool const rom = blocks && jitLeavesRom(p) && plainRun(p);
 	while (p->cycles < until) {
 		if (p->cycles >= p->nextEvent) {
 			psxEvents(p);
+		}
+		if (rom && uncachedRom(p, p->cpu.pc)) {
+			cpuLoop(p, until, true);
+			continue;
 		}
 		if (blocks && !p->cpu.branched && !irqPending(p) && jitRun(p, until)) {
 			continue;
