@@ -41,6 +41,37 @@ struct Cpu {
 	uint32_t icacheChanges;
 };
 
+// An instruction in the instruction cache as cpu-loop.h runs it: its code while no load is in flight, right
+// after one and after that (offsets from the first), the registers whose loads it leaves hidden, its
+// operands, and its address. 4 to a line, then the way to the next line, and where that goes on.
+struct Decoded {
+	int32_t way[3];
+	uint32_t keeps, value, pc, instr;
+	uint8_t rs, rt, rd, kind;
+};
+
+// A line of them: its address plus 1 (0: none) and its words.
+struct DecodedLine {
+	uint32_t at, words[4];
+	struct Decoded op[6];
+};
+enum { DECODED_WAYS = 32 };  // lines kept for each place in the cache
+
+// The loop the CPU last jumped back in and what's known of it (cpu-laps.h).
+enum { LAP_STORES = 4 };
+struct Laps {
+	uint32_t to;    // where it begins
+	int32_t count;  // the times round until it's looked at (from 0)
+	bool timing;    // it goes the same way each time, and is being timed since cycles
+	uint8_t ldAbsorb, readFudge, absorb[35];
+	uint32_t which, r[35], step[35], loadStep;  // the registers then, and what each gains a time round
+	int stores;  // the words it stores: where, what they gain, and in lapRun what's there now
+	uint8_t* store[LAP_STORES];
+	uint32_t storeStep[LAP_STORES], stored[LAP_STORES], storedStep[LAP_STORES];
+	int64_t cycles, most, until;  // (most times round, and until when, it's sure to)
+	uint32_t failed[64];  // loops that don't, for a while
+};
+
 struct Dma {
 	uint32_t madr[7], bcr[7], chcr[7];
 	uint32_t dpcr, dicr;
@@ -329,6 +360,13 @@ struct Psx {
 	uint8_t* rom;
 	uint32_t romSize;
 	uint8_t boardRom[BOARD_ROM_SIZE] __attribute__((aligned(4096)));
+	// The instruction cache decoded, for the loop without the recompiler (cpu-loop.h): each line as it is now,
+	// among those kept from before; cpu.icacheGen when it was looked at, and cpu.icacheChanges when all were
+	struct DecodedLine* lines[256];
+	struct DecodedLine decoded[DECODED_WAYS][256];
+	struct DecodedLine uncached[64];  // and of code run from a ROM uncached
+	uint32_t decodedGen[256], decodedChanges;
+	struct Laps laps;
 };
 
 // A save state being written (load false) or read: the parts each copy their state through stateBytes,

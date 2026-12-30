@@ -221,6 +221,13 @@ void cpuReset(struct Psx* p) {
 	for (int i = 0; i < 1024; i++) {
 		c->icache[i].tag = 2;
 	}
+	for (int i = 0; i < 256; i++) {
+		p->lines[i] = &p->decoded[0][i];
+		p->lines[i]->at = 0;
+	}
+	for (int i = 0; i < 64; i++) p->uncached[i].at = 0;
+	memset(p->decodedGen, 0, sizeof p->decodedGen);
+	p->decodedChanges = 0;
 	for (int i = 0; i < 24; i++) {
 		multCycles[i] = 7 + (i < 12 ? 4 : 0) + (i < 21 ? 3 : 0);
 	}
@@ -236,6 +243,7 @@ __attribute__((cold)) void cpuLoaded(struct Psx* p) {
 	if (c->ldReg > 31 && c->ldReg != NO_LOAD) c->ldReg = NO_LOAD;
 	if (c->readFudge > NO_LOAD) c->readFudge = NO_LOAD;
 	c->absorbWhich &= 0x1F;
+	p->decodedChanges = c->icacheChanges - 2;  // (cpu-loop.h looks at every line again)
 	if (c->clockPart < 0 || c->clockPart >= p->cpuClock) c->clockPart = 0;
 	stateCycle(&c->muldivDone, p->cycles, 1024);
 	stateCycle(&c->gteDone, p->cycles, 1024);
@@ -912,7 +920,13 @@ int cpuJitLoad(struct Psx* p, uint32_t pc, uint32_t instr, int delay) {
 	return irqPending(p);
 }
 
+#include "cpu-loop.h"
+
 void cpuRun(struct Psx* p, int64_t until) {
+	if (!p->jit && plainRun(p)) {
+		cpuLoop(p, until);
+		return;
+	}
 	while (p->cycles < until) {
 		if (p->cycles >= p->nextEvent) {
 			psxEvents(p);
