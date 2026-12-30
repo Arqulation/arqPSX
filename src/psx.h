@@ -57,6 +57,21 @@ struct DecodedLine {
 };
 enum { DECODED_WAYS = 32 };  // lines kept for each place in the cache
 
+// The loop the CPU last jumped back in and what's known of it (cpu-laps.h).
+enum { LAP_STORES = 4 };
+struct Laps {
+	uint32_t to;    // where it begins
+	int32_t count;  // the times round until it's looked at (from 0)
+	bool timing;    // it goes the same way each time, and is being timed since cycles
+	uint8_t ldAbsorb, readFudge, absorb[35];
+	uint32_t which, r[35], step[35], loadStep;  // the registers then, and what each gains a time round
+	int stores;  // the words it stores: where, what they gain, and in lapRun what's there now
+	uint8_t* store[LAP_STORES];
+	uint32_t storeStep[LAP_STORES], stored[LAP_STORES], storedStep[LAP_STORES];
+	int64_t cycles, most, until;  // (most times round, and until when, it's sure to)
+	uint32_t failed[64];  // loops that don't, for a while
+};
+
 struct Dma {
 	uint32_t madr[7], bcr[7], chcr[7];
 	uint32_t dpcr, dicr;
@@ -351,6 +366,7 @@ struct Psx {
 	struct DecodedLine decoded[DECODED_WAYS][256];
 	struct DecodedLine uncached[64];  // and of code run from a ROM uncached
 	uint32_t decodedGen[256], decodedChanges;
+	struct Laps laps;
 };
 
 // A save state being written (load false) or read: the parts each copy their state through stateBytes,

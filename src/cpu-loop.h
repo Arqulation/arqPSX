@@ -19,6 +19,7 @@ enum { CLEAN_WAY, LOADED_WAY, HIDING_WAY };
 	X(Slt) X(Sltu) X(Add) X(Sub) X(Addiu) X(Addi) X(Slti) X(Sltiu) X(Andi) X(Ori) X(Xori) X(Lui) \
 	X(Mfhi) X(Mflo) X(Mthi) X(Mtlo) X(Mult) X(Multu) X(Div) X(Divu) \
 	X(J) X(Jal) X(Jr) X(Jalr) X(Beq) X(Bne) X(Blez) X(Bgtz) X(Bltz) X(Bgez) \
+	X(JBack) X(BeqBack) X(BneBack) X(BlezBack) X(BgtzBack) X(BltzBack) X(BgezBack) \
 	X(Lb) X(Lbu) X(Lh) X(Lhu) X(Lw) X(Lwl) X(Lwr) X(Sb) X(Sh) X(Sw) X(Swl) X(Swr) \
 	X(Gte) X(Mfc2) X(Cfc2) X(Mtc2) X(Ctc2) X(Lwc2) X(Swc2)
 
@@ -89,7 +90,12 @@ static int decodeKind(uint32_t instr, uint32_t* used) {
 
 // (a jump in another's delay slot goes from where that one went: cpuStep's too)
 static inline bool isJump(int kind) {
-	return kind >= K_J && kind <= K_Bgez;
+	return kind >= K_J && kind <= K_BgezBack;
+}
+
+// (one a little way back, which may be a loop waiting: cpu-laps.h)
+static inline int jumpBack(int kind) {
+	return kind == K_J ? K_JBack : kind >= K_Beq && kind <= K_Bgez ? kind - K_Beq + K_BeqBack : kind;
 }
 
 // Where the line at address is kept: its page and which of its words are there say which way (one entered in the
@@ -130,6 +136,7 @@ static void decodeWords(struct DecodedLine* l, uint32_t at, uint32_t there, cons
 				break;
 			default: d->value = (uint32_t) (int32_t) (int16_t) instr; break;
 			}
+			if (jump && pc - d->value < 1024) kind = jumpBack(kind);
 		}
 		d->pc = pc;
 		d->keeps = ~used;
@@ -257,6 +264,8 @@ static inline bool plainRun(const struct Psx* p) {
 	return p->cpuClock == 100 && !p->pcRing && !p->ttyOut && !p->watch && !PGXP_GetModes();
 }
 
+#include "cpu-laps.h"
+
 static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until) {
 #define KIND_WAYS(name) { &&clean##name - &&cleanSlow, &&loaded##name - &&cleanSlow, &&hiding##name - &&cleanSlow },
 	static const int32_t ways[KIND_COUNT][3] = { KINDS(KIND_WAYS) };
@@ -273,6 +282,7 @@ static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until) {
 	int64_t cycles, limit;
 
 again:
+	p->laps.to = 1;
 	if (p->cycles >= until) return;
 	if (p->cycles >= p->nextEvent) psxEvents(p);
 	limit = p->nextEvent < until ? p->nextEvent : until;
@@ -339,6 +349,12 @@ slow:
 	else p->cycles++;
 	executeInstr(p, op->pc, op->instr);
 	goto again;
+
+	// Back at a loop's jump to where it begins, as often as laps wanted: op's its delay slot
+lap:
+	hiddenStore(c, hidden);
+	cycles += lapSkip(p, op->pc, next->pc, which, &loadValue, cycles, limit);
+	goto *(&&cleanSlow + op->way[HIDING_WAY]);
 
 #define WAY CLEAN_WAY
 #define L(name) clean##name

@@ -170,6 +170,42 @@ static int gen(uint32_t* w, int i, int n) {
 	return 1;
 }
 
+// A loop that waits, or nearly (cpu-laps.h): a few instructions on few registers and few words, counting up or
+// down or not, back to its start unless something comes to be.
+static int genWait(uint32_t* w, int i, int n) {
+	int const start = i;
+	int body = 2 + (int) below(12);
+	if (i + body + 9 >= n) return gen(w, i, n);
+	static const int few[] = { 2, 3, 4, 5 };
+#define FEW few[below(4)]
+	w[i++] = itype(0x09, 0, FEW, below(3) ? below(400) : 0xFFFF - below(400));
+	w[i++] = itype(0x09, 0, FEW, below(2) ? below(4) : rnd());
+	w[i++] = itype(0x2B, bases[below(5)], FEW, below(4) * 4);
+	// (a load that hides cycles for a few times round)
+	if (!below(3)) w[i++] = itype(0x23, R_IO, below(2) ? 6 : FEW, 0xC00 + below(0x60) * 4);
+	int const top = i;
+	for (int k = 0; k < body; k++) {
+		uint32_t const what = below(20);
+		int const left = top + body - i;
+		if (what < 6) w[i++] = itype((int[]) { 0x23, 0x23, 0x23, 0x25, 0x24, 0x21 }[below(6)], bases[below(5)], FEW, below(4) * 4);
+		else if (what < 9) w[i++] = itype(0x09, FEW, FEW, (uint32_t[]) { 0xFFFF, 0xFFFF, 1, 4, 0xFFFD, 0x8000 }[below(6)]);
+		else if (what < 11) w[i++] = itype(0x2B, bases[below(5)], FEW, below(4) * 4);
+		else if (what < 13) w[i++] = rtype((int[]) { 0x21, 0x23, 0x25, 0x24, 0x2A, 0x2B, 0x27, 0x00 }[below(8)], FEW, below(3) ? FEW : 0, FEW, 0);
+		else if (what < 15) w[i++] = itype((int[]) { 0x0A, 0x0B, 0x0C, 0x0D }[below(4)], FEW, FEW, below(3) ? below(400) : below(2) ? 0xFFFF << below(9) : immediate());
+		else if (what < 17 && left > 1) w[i++] = itype((int[]) { 0x04, 0x05, 0x06, 0x07 }[below(4)], FEW, FEW, (uint32_t) left + (below(2) ? 1 : 0));
+		else if (what == 17) w[i++] = itype(0x0F, 0, FEW, below(3) ? 0 : rnd());
+		else w[i++] = 0;
+	}
+	static const int ops[] = { 0x04, 0x05, 0x05, 0x06, 0x07, 0x01, 0x02 };
+	int const op = ops[below(7)];
+	if (op == 0x02) w[i] = (uint32_t) 0x02 << 26 | (((PROG >> 2) + (uint32_t) top) & 0x3FFFFFF);
+	else w[i] = itype(op, FEW, op == 0x01 ? (int) below(2) : op == 0x04 || op == 0x05 ? (below(2) ? 0 : FEW) : 0, (uint32_t) (top - i - 1));
+	i++;
+	w[i++] = below(2) ? 0 : itype(0x09, FEW, FEW, below(2) ? 1 : 0xFFFF);
+#undef FEW
+	return i - start;
+}
+
 struct Snap {
 	struct Cpu cpu;
 	int64_t cycles;
@@ -348,7 +384,8 @@ int main(int argc, char** argv) {
 		rngState = (uint64_t) seed * 0x2545F4914F6CDD1Dull + 99;
 		int n = 24 + (int) below(MAX_WORDS - 24);
 		memset(prog, 0, sizeof prog);
-		for (int i = 0; i < n - 2;) i += gen(prog, i, n);
+		bool const waits = !below(3);
+		for (int i = 0; i < n - 2;) i += waits && below(2) ? genWait(prog, i, n) : gen(prog, i, n);
 		// (a game waiting on the picture, for Fast's polling skip: timer 1 up to some line, or the GPU's odd line bit)
 		if (!below(4)) {
 			bool const timer = below(3);
@@ -361,7 +398,7 @@ int main(int argc, char** argv) {
 		prog[n - 2] = (uint32_t) 0x02 << 26 | ((PROG >> 2) & 0x3FFFFFF);  // j PROG
 		prog[n - 1] = 0;
 		int chunks = fine ? atoi(getenv("DIFF_FINE")) : 1 + (int) below(6);
-		int64_t total = 200 + (int64_t) below(4000);
+		int64_t total = 200 + (int64_t) below(waits ? 40000 : 4000);
 		run(prog, n, seed, 0, total, chunks, chunks, ha, NULL);
 		run(prog, n, seed, 1, total, chunks, chunks, hb, NULL);
 		for (int ch = 0; ch < chunks; ch++) {

@@ -55,7 +55,8 @@
 		GO(LOADED_WAY); \
 	} while (0)
 // The delay slot, then the instruction at address
-#define JUMP(address) do { \
+#define JUMP(address) do { JUMP_TO(address); ON; } while (0)
+#define JUMP_TO(address) \
 		struct Decoded* target; \
 		FIND(target, address); \
 		op = slot = next; \
@@ -64,14 +65,29 @@
 			away[1].pc = op->pc + 4; \
 			target = away; \
 		} \
-		next = target; \
+		next = target
+// (and when it's a little way back)
+#define JUMP_BACK(address) do { \
+		uint32_t const back = (address); \
+		JUMP_TO(back); \
+		if (__builtin_expect(cycles >= limit, 0)) goto leaveNone; \
+		if (p->laps.to != back) { \
+			p->laps.to = back; \
+			p->laps.count = -1; \
+			p->laps.timing = false; \
+		} else if (__builtin_expect(++p->laps.count >= 0, 0)) { \
+			loadReg = NO_LOAD; \
+			goto lap; \
+		} \
 		ON; \
 	} while (0)
-#define BRANCH(taken) do { \
+#define BRANCH(taken) BRANCH_BY(taken, JUMP)
+#define BRANCH_BACK(taken) BRANCH_BY(taken, JUMP_BACK)
+#define BRANCH_BY(taken, jump) do { \
 		bool const jumps = (taken); \
 		CYCLE; \
 		COMMIT; \
-		if (jumps) JUMP(op->value); \
+		if (jumps) jump(op->value); \
 		op = slot = next; \
 		next = op + 1; \
 		ON; \
@@ -274,6 +290,16 @@ L(Blez): BRANCH((int32_t) S <= 0);
 L(Bgtz): BRANCH((int32_t) S > 0);
 L(Bltz): BRANCH((int32_t) S < 0);
 L(Bgez): BRANCH((int32_t) S >= 0);
+L(JBack):
+	CYCLE;
+	COMMIT;
+	JUMP_BACK(op->value);
+L(BeqBack): BRANCH_BACK(S == T);
+L(BneBack): BRANCH_BACK(S != T);
+L(BlezBack): BRANCH_BACK((int32_t) S <= 0);
+L(BgtzBack): BRANCH_BACK((int32_t) S > 0);
+L(BltzBack): BRANCH_BACK((int32_t) S < 0);
+L(BgezBack): BRANCH_BACK((int32_t) S >= 0);
 
 // The address: RAM or the scratchpad (inScratch), aligned; anywhere else is cpuStep's
 #define ADDRESS(mask) \
@@ -439,7 +465,11 @@ L(Swc2): {
 #undef S
 #undef RESULT
 #undef BRANCH
+#undef BRANCH_BACK
+#undef BRANCH_BY
 #undef JUMP
+#undef JUMP_TO
+#undef JUMP_BACK
 #undef NEXT_LOADED
 #undef NEXT
 #undef ON
