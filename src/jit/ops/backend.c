@@ -350,7 +350,8 @@ DIV:
 	NEXT_OP();
 
 	// Memory: RAM (KUSEG, KSEG0 and KSEG1 below 8 MB), then the scratchpad; anything else is the interpreter's
-#define IS_RAM(a) (!((a) & 0x5F800000) && (a) >> 29 != 1)
+// (KSEG0 first: it's where programs mostly are)
+#define IS_RAM(a) (__builtin_expect(((a) ^ 0x80000000) < 0x800000, 1) || (a) < 0x800000 || (a) - 0xA0000000 < 0x800000)
 #define IS_SCRATCH(a) (((a) & 0x7FFFFC00) == 0x1F800000 && (a) < 0xA0000000)
 #define ADDRESS() (r[op->b] + (uint32_t) (int32_t) (int16_t) op->imm)
 #define PLACE_READ(at, a, wait) \
