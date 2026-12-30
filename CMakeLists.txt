@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.13)
 project(arqPSX C)
 
+# A Mac builds for the other kind of Mac too: the processor asked for, not this one's (one at a time)
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+	set(CMAKE_SYSTEM_PROCESSOR ${CMAKE_OSX_ARCHITECTURES})
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_EXTENSIONS ON)
 if(NOT CMAKE_BUILD_TYPE)
