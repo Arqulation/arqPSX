@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 
 #include "pgxp_mem.h"
@@ -82,8 +83,84 @@ static inline PGXP_value* PtrFromPacked(uint32_t paddr)
 	return &RegisterMem[paddr - RegisterOffset];
 }
 
+/* arqPSX: what the entries changed since PGXP_Keep held then, each once. */
+struct kept_entry
+{
+	uint32_t paddr;
+	PGXP_value was;
+};
+static struct kept_entry *Kept;
+static uint32_t KeptCount, KeptRoom;
+static uint32_t KeptBits[(PGXP_MEM_TOTAL + 31) / 32];
+static int Keeping;
+static PGXP_value KeptRegs[4][34];
+
+static void KeepEntry(uint32_t paddr, const PGXP_value* was)
+{
+	uint32_t const bit = (uint32_t)1 << (paddr & 31);
+	if (KeptBits[paddr >> 5] & bit)
+		return;
+	if (KeptCount == KeptRoom)
+	{
+		uint32_t const room = KeptRoom ? KeptRoom * 2 : 4096;
+		struct kept_entry* more = (struct kept_entry*)realloc(Kept, room * sizeof(*Kept));
+		if (!more)
+		{
+			PGXP_KeepStop();
+			return;
+		}
+		Kept = more;
+		KeptRoom = room;
+	}
+	KeptBits[paddr >> 5] |= bit;
+	Kept[KeptCount].paddr = paddr;
+	Kept[KeptCount++].was = *was;
+}
+
+static void KeptForget(void)
+{
+	uint32_t i;
+	for (i = 0; i < KeptCount; i++)
+		KeptBits[Kept[i].paddr >> 5] = 0;
+	KeptCount = 0;
+}
+
+void PGXP_Keep(void)
+{
+	KeptForget();
+	memcpy(KeptRegs[0], CPU_reg, 34 * sizeof(PGXP_value));
+	memcpy(KeptRegs[1], CP0_reg, 32 * sizeof(PGXP_value));
+	memcpy(KeptRegs[2], GTE_data_reg, 32 * sizeof(PGXP_value));
+	memcpy(KeptRegs[3], GTE_ctrl_reg, 32 * sizeof(PGXP_value));
+	Keeping = 1;
+}
+
+void PGXP_Restore(void)
+{
+	uint32_t i;
+	if (!Keeping)
+		return;
+	for (i = 0; i < KeptCount; i++)
+		*PtrFromPacked(Kept[i].paddr) = Kept[i].was;
+	KeptForget();
+	memcpy(CPU_reg, KeptRegs[0], 34 * sizeof(PGXP_value));
+	memcpy(CP0_reg, KeptRegs[1], 32 * sizeof(PGXP_value));
+	memcpy(GTE_data_reg, KeptRegs[2], 32 * sizeof(PGXP_value));
+	memcpy(GTE_ctrl_reg, KeptRegs[3], 32 * sizeof(PGXP_value));
+}
+
+void PGXP_KeepStop(void)
+{
+	KeptForget();
+	free(Kept);
+	Kept = NULL;
+	KeptRoom = 0;
+	Keeping = 0;
+}
+
 void PGXP_InitMem()
 {
+	PGXP_KeepStop();
 	memset(UserMem,     0, sizeof(UserMem));
 	memset(ScratchMem,  0, sizeof(ScratchMem));
 	memset(RegisterMem, 0, sizeof(RegisterMem));
@@ -196,7 +273,15 @@ void ValidateAndCopyMem(PGXP_value* dest, uint32_t addr, uint32_t value)
 		}
 
 		pMem = PtrFromPacked(paddr);
-		Validate(pMem, value);
+		if (Keeping)
+		{
+			PGXP_value const was = *pMem;
+			Validate(pMem, value);
+			if (pMem->flags != was.flags)
+				KeepEntry(paddr, &was);
+		}
+		else
+			Validate(pMem, value);
 		*dest = *pMem;
 		return;
 	}
@@ -247,7 +332,10 @@ void ValidateAndCopyMem16(PGXP_value* dest, uint32_t addr, uint32_t value, int s
 		}
 
 		/* validate and copy whole value */
+		*dest = *pMem;
 		MaskValidate(pMem, val.d, mask.d, validMask);
+		if (Keeping && pMem != &zero_local && pMem->flags != dest->flags)
+			KeepEntry(paddr, dest);
 		*dest = *pMem;
 
 		/* if high word then shift */
@@ -275,6 +363,8 @@ void WriteMem(PGXP_value* value, uint32_t addr)
 
 	if (paddr < InvalidAddress)
 	{
+		if (Keeping)
+			KeepEntry(paddr, PtrFromPacked(paddr));
 		MemBitSet(paddr);
 		*PtrFromPacked(paddr) = *value;
 	}
@@ -293,6 +383,8 @@ void WriteMem16(PGXP_value* src, uint32_t addr)
 		 * array here is exactly the pre-bitmap behaviour. */
 		MemBitSet(paddr);
 		dest = PtrFromPacked(paddr);
+		if (Keeping)
+			KeepEntry(paddr, dest);
 	}
 
 	if (dest)

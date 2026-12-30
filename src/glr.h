@@ -68,6 +68,12 @@ void glrFill(struct Glr*, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t c
 void glrCopy(struct Glr*, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool maskSet, bool maskEval);
 // Uploads a rectangle of VRAM words the CPU wrote (vram is 1024 wide). The rectangle may wrap around
 // VRAM's edges. With maskEval (the transfer's mask test), pixels whose mask bit is set are left alone.
+// Keeps VRAM as it's drawn (at scale, with the depth buffer) for a state saved now to be run again from.
+// vram is VRAM at 1x in that state, and must stay as it is until the next glrKeep.
+void glrKeep(struct Glr*, const uint16_t* vram);
+// A state was loaded, with this VRAM. Where it's the same as the kept one's, what was kept comes back;
+// where it's the same as before (VRAM until now, or NULL), what's drawn stays; the rest is uploaded.
+void glrReload(struct Glr*, const uint16_t* vram, const uint16_t* before);
 void glrUpload(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_t w, int32_t h, bool maskEval);
 // The same for a CPU transfer that ended: with texture replacement, a replacement for its words is
 // drawn over it, and with dumping, they're dumped.

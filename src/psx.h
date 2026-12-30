@@ -257,6 +257,7 @@ struct Psx {
 	// state must go the same each time: the Fast mode's loop records are kept by address, not by block, and
 	// forgotten at saves too; keepCached, which hangs on when blocks were compiled, is off
 	bool replayed;
+	int64_t pgxpKeptAt;  // the cycle of the state PGXP's values were kept for
 	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to
 	int64_t skipAt;
 	// (RAM, the BIOS and the scratchpad each start a page: the recompiler maps them, see psxCreate)

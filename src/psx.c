@@ -13,6 +13,7 @@
 #include "psx.h"
 #include "disc.h"
 #include "pgxp/pgxp_main.h"
+#include "pgxp/pgxp_mem.h"
 #include "arcade/board.h"
 
 static size_t psxBytes(void) {
@@ -446,6 +447,11 @@ bool psxSaveState(struct Psx* p, void* data, size_t size) {
 	if (size < psxStateSize(p)) return false;
 	struct SaveState s = { .data = data };
 	psxState(p, &s);
+	// PGXP's values aren't in a state: while frames are run again from states, they're kept beside the last
+	if (p->replayed && PGXP_enabled()) {
+		PGXP_Keep();
+		p->pgxpKeptAt = p->cycles;
+	}
 	return true;
 }
 
@@ -456,5 +462,6 @@ bool psxLoadState(struct Psx* p, const void* data, size_t size) {
 	s.pos = 0;
 	s.load = true;
 	psxState(p, &s);
+	if (p->replayed && PGXP_enabled() && p->cycles == p->pgxpKeptAt) PGXP_Restore();
 	return true;
 }

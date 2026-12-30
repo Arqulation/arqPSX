@@ -1558,6 +1558,8 @@ struct GpuThread {
 	_Alignas(64) char pad;
 	uint32_t* frame;
 	uint16_t* hires;  // upscaled: the high-resolution VRAM and its pictures
+	uint16_t* hiresKept;  // VRAM at 1x and then upscaled, as in the last state saved to be run again from
+	int32_t hiresKeptScale;
 	uint32_t* hiresFrame[2];
 	uint32_t* lateFrame;  // not upscaled, shown a frame late: the second picture (the first is frame)
 	// Shown a frame late: the picture this frame's lines go to, and the last frame's (the jobs it waits
@@ -2146,6 +2148,8 @@ enum { JOB_FRAME = 16, JOB_CALL, JOB_SHOWN, GL_JOBS = 4096 };
 struct GpuGl {
 	struct Gpu g;
 	bool reload;  // a state was loaded: all of VRAM goes up again before the next job
+	uint16_t *saved, *before;  // VRAM in the last state saved to be run again from (glrKeep's), and until the one loaded
+	bool hadBefore;
 	bool uploading;
 	int32_t ux, uy, uw, uh;
 	bool umask;  // the transfer's mask test
@@ -2302,7 +2306,7 @@ static void glPublish(struct GpuGl* gl, const struct GpuJob* j) {
 	if (gl->reload) {
 		gl->reload = false;
 		struct GpuJob c = { JOB_CALL, 0, false, 0, 0, 0, { 0 } };
-		struct GlCall call = { glUploadAll, gl->g.vram };
+		struct GlCall call = { glUploadAll, gl };
 		memcpy(c.w, &call, sizeof call);
 		glPublish(gl, &c);
 	}
@@ -2433,6 +2437,8 @@ void gpuGlStop(struct Psx* p) {
 		pthread_cond_destroy(&gl->work);
 		pthread_cond_destroy(&gl->done);
 	}
+	free(gl->saved);
+	free(gl->before);
 	free(gl);
 	p->gpuGl = NULL;
 }
@@ -2951,6 +2957,7 @@ void gpuFree(struct Psx* p) {
 	pthread_cond_destroy(&t->work);
 	pthread_cond_destroy(&t->done);
 	free(t->hires);
+	free(t->hiresKept);
 	free(t->hiresFrame[0]);
 	free(t->hiresFrame[1]);
 	free(t->lateFrame);
@@ -3891,7 +3898,20 @@ static void runJob(struct GpuThread* t, int id, const struct GpuJob* j) {
 }
 
 static void glUploadAll(struct Glr* glr, void* arg) {
-	glrUpload(glr, arg, 0, 0, 1024, glrLines(glr), false);
+	struct GpuGl* gl = arg;
+	glrReload(glr, gl->g.vram, gl->hadBefore ? gl->before : NULL);
+}
+
+// What a transfer that's still going has brought is drawn too, before VRAM is kept or compared.
+static void glUploadStarted(struct Glr* glr, void* arg) {
+	(void) glr;
+	struct GpuGl* gl = arg;
+	if (gl->uploading) glUploadSoFar(gl);
+}
+
+static void glKeep(struct Glr* glr, void* arg) {
+	glUploadStarted(glr, arg);
+	glrKeep(glr, ((struct GpuGl*) arg)->saved);
 }
 
 #define GPU_STATE offsetof(struct Gpu, clut)
@@ -3909,6 +3929,44 @@ static void gpuTakeState(struct Gpu* to, const struct Gpu* from) {
 	to->drawPixels = drawPixels;
 	to->drawParity = drawParity;
 	to->glr = glr;
+}
+
+// While frames are run again from states, the upscaled VRAM is kept beside the last one saved: a state only
+// has VRAM at 1x.
+static void hiresKeep(struct GpuThread* t) {
+	const struct Gpu* g = &t->g;
+	size_t const native = VRAM_BYTES(g), scale = (size_t) (g->hiresScale * g->hiresScale);
+	if (t->hiresKept && t->hiresKeptScale != g->hiresScale) {
+		free(t->hiresKept);
+		t->hiresKept = NULL;
+	}
+	if (!t->hiresKept && !(t->hiresKept = malloc(native * (scale + 1)))) return;
+	t->hiresKeptScale = g->hiresScale;
+	memcpy(t->hiresKept, g->vram, native);
+	memcpy(t->hiresKept + native / 2, g->hires, native * scale);
+}
+
+// The upscaled VRAM for a state just loaded (vram, before the drawing thread has it): where it's the same as
+// the kept state's, what was kept; where it's the same as until now, what's there; the rest from 1x.
+static void hiresLoaded(struct GpuThread* t, const uint16_t* vram, bool again) {
+	enum { W = 64 };
+	struct Gpu* g = &t->g;
+	size_t const s = (size_t) g->hiresScale, lines = g->rowMask + 1;
+	const uint16_t* kept = again && t->hiresKept && t->hiresKeptScale == g->hiresScale ? t->hiresKept : NULL;
+	const uint16_t* keptHires = kept ? kept + VRAM_BYTES(g) / 2 : NULL;
+	for (size_t y = 0; y < lines; y++) {
+		for (size_t x = 0; x < 1024; x += W) {
+			size_t const at = y * 1024 + x;
+			const uint16_t* from = vram + at;
+			uint16_t* to = g->hires + y * s * 1024 * s + x * s;
+			if (kept && !memcmp(from, kept + at, W * 2)) {
+				for (size_t row = 0; row < s; row++) memcpy(to + row * 1024 * s, keptHires + (to - g->hires) + row * 1024 * s, W * s * 2);
+			} else if (!again || memcmp(from, g->vram + at, W * 2)) {
+				for (size_t i = 0; i < W * s; i++) to[i] = from[i / s];
+				for (size_t row = 1; row < s; row++) memcpy(to + row * 1024 * s, to, W * s * 2);
+			}
+		}
+	}
 }
 
 static void gpuPartner(struct Gpu* to, const struct Gpu* from) {
@@ -4080,9 +4138,30 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 		glWait(gl);
 	}
 	// VRAM is only read back when saving, not when just working out the size
+	// While frames are run again from states, the GPU renderer keeps what it drew with the state saved, and
+	// puts it back when that's loaded: a state's own VRAM is at 1x, without the enhancements
+	if (gl && s->data && p->replayed) {
+		if (s->load && !gl->reload) {
+			gl->hadBefore = !p->vramStale && (gl->before || (gl->before = malloc(VRAM_BYTES(g))));
+			if (gl->hadBefore) {
+				if (gl->uploading) gpuGlRun(p, glUploadStarted, gl);
+				memcpy(gl->before, gpuVram(p), VRAM_BYTES(g));
+			}
+		} else if (!s->load) {
+			// (a load still to be done compares with the last one kept, so it's done first)
+			if (gl->reload) gpuGlRun(p, glUploadStarted, gl);
+			if (gl->saved || (gl->saved = malloc(VRAM_BYTES(g)))) {
+				memcpy(gl->saved, gpuVram(p), VRAM_BYTES(g));
+				gpuGlPost(p, glKeep, gl);
+			}
+		}
+	} else if (gl && s->load && s->data) {
+		gl->hadBefore = false;
+	}
 	stateBytes(s, s->load || !s->data ? g->vramStore : (uint16_t*) gpuVram(p), VRAM_BYTES(g));
 	// (and the palette and texels the drawing thread has: a state loaded hands them back to it)
 	if (t && s->data && !s->load) takeCaches(g, &t->g);
+	if (t && s->data && !s->load && p->replayed && t->g.hires) hiresKeep(t);
 	bool drawPixels = g->drawPixels, roughTime = g->roughTime;
 	int8_t drawParity = g->drawParity;
 	struct Glr* glr = g->glr;
@@ -4099,13 +4178,19 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	if (t) {
 		gpuSync(p);
 		t->forget = true;
+		if (t->g.hires) hiresLoaded(t, g->vram, p->replayed);
 		gpuPartner(&t->g, g);
-		if (t->g.hires) hiresFromNative(&t->g);
 		for (int i = 0; i < t->drawers - 1; i++) gpuPartner(t->others[i], g);
 	}
 	if (gl) {
 		gpuPartner(&gl->g, g);
-		gl->uploading = false;
+		// (a transfer the state is in the middle of goes up whole when it ends)
+		gl->uploading = g->inCommand == CMD_FBWRITE;
+		gl->ux = (int32_t) g->rwX;
+		gl->uy = (int32_t) g->rwY;
+		gl->uw = (int32_t) g->rwW;
+		gl->uh = (int32_t) g->rwH;
+		gl->umask = g->maskEval != 0;
 		gl->reload = true;
 	}
 	showBothFields(p);

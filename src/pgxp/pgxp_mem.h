@@ -36,6 +36,12 @@ extern "C" {
 #include "pgxp_types.h"
 
    void PGXP_InitMem(void);
+	/* arqPSX: the values as they are now are kept, for PGXP_Restore to bring
+	 * back (run-ahead's states, which don't hold them). Cheap: only entries
+	 * changed since are written down. PGXP_KeepStop ends it. */
+	void PGXP_Keep(void);
+	void PGXP_Restore(void);
+	void PGXP_KeepStop(void);
 
    uint32_t		PGXP_ConvertAddress(uint32_t addr);
 

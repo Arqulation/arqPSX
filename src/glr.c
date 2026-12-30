@@ -91,6 +91,12 @@ struct Glr {
 	GfxTexture* depth;  // the PGXP depth buffer at scale, with the draw target's sample count (NULL: none)
 	int32_t depthClip[4];  // the drawing area its depth is for. A new area starts with no depth
 	bool depthDone;  // that area's picture was finished since (glrFinished): the next drawing there starts with no depth either
+	// VRAM kept for a state to be run again from (glrKeep): the image and the depth, and VRAM at 1x then
+	GfxTexture *kept, *keptMsaa, *keptDepth;
+	const uint16_t* keptVram;
+	uint32_t moved[1024 / 16];  // tiles drawn since
+	int32_t keptClip[4];
+	bool keptDone, depthKept;
 	bool passOpen;
 	// Texture replacement: the folders, and the replacements made into textures (most recent first)
 	struct Texrep* texrep;
@@ -189,7 +195,7 @@ void glrDestroy(struct Glr* r) {
 	if (!r) return;
 	GfxDevice* d = r->device;
 	if (r->passOpen) gfxEndPass(d);
-	GfxTexture* textures[] = { r->target, r->sample, r->words, r->vram1x, r->msaa, r->depth, r->picture, r->full };
+	GfxTexture* textures[] = { r->target, r->sample, r->words, r->vram1x, r->msaa, r->depth, r->picture, r->full, r->kept, r->keptDepth, r->keptMsaa };
 	for (size_t i = 0; i < sizeof textures / sizeof *textures; i++) {
 		if (textures[i]) gfxDestroyTexture(d, textures[i]);
 	}
@@ -428,6 +434,7 @@ static void markDirty(struct Glr* r, int32_t x0, int32_t y0, int32_t x1, int32_t
 	uint32_t bits = (uint32_t) ((1ull << ((x1 + TILE_W - 1) / TILE_W)) - (1ull << (x0 / TILE_W)));
 	for (int32_t ty = y0 / TILE_H; ty < (y1 + TILE_H - 1) / TILE_H; ty++) {
 		r->dirty[ty] |= bits;
+		r->moved[ty] |= bits;
 		if (r->msaa) r->unresolved[ty] |= bits;
 	}
 }
@@ -1095,6 +1102,119 @@ void glrUpload(struct Glr* r, const uint16_t* vram, int32_t x, int32_t y, int32_
 
 // Sets up what's drawn into as the options ask: with MSAA, a multisampled VRAM that starts as a copy of
 // VRAM's image, and next to it the PGXP depth buffer with the same sample count.
+// The depth buffer's drawing area, in pieces within VRAM
+static int depthPieces(const struct Glr* r, int32_t p[4][4]) {
+	int32_t const* c = r->depthClip;
+	return c[2] > c[0] && c[3] > c[1] ? pieces(r, c[0], c[1], c[2] - c[0], c[3] - c[1], p) : 0;
+}
+
+void glrKeep(struct Glr* r, const uint16_t* vram) {
+	flush(r);
+	resolve(r);
+	endPass(r);
+	int32_t const s = r->scale;
+	int32_t x, y, w, h;
+	if (!r->kept) {
+		r->kept = makeTexture(r, 1024 * s, r->lines * s, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED);
+		for (int ty = 0; ty < r->lines / TILE_H; ty++) r->moved[ty] = 0xFFFF;
+	}
+	r->keptVram = r->kept ? vram : NULL;
+	if (!r->kept) return;
+	// With MSAA, every sample too, so edges drawn over later come out the same (transient MSAA has none left)
+	bool const samples = gfxCaps(r->device)->copySamples;
+	if (r->msaa && !r->transient && samples && !r->keptMsaa) {
+		r->keptMsaa = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { 1024 * s, r->lines * s, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET, r->samples });
+		for (int ty = 0; ty < r->lines / TILE_H; ty++) r->moved[ty] = 0xFFFF;
+	}
+	if (tilesTaken(r->moved, &x, &y, &w, &h)) {
+		gfxCopyTexture(r->device, r->kept, x * s, y * s, r->target, x * s, y * s, w * s, h * s);
+		if (r->keptMsaa) gfxCopyTexture(r->device, r->keptMsaa, x * s, y * s, r->msaa, x * s, y * s, w * s, h * s);
+	}
+	r->depthKept = false;
+	if (!r->depth || (r->samples > 1 && !samples)) return;
+	if (!r->keptDepth) {
+		r->keptDepth = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { 1024 * s, r->lines * s, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, r->samples });
+		if (!r->keptDepth) return;
+	}
+	memcpy(r->keptClip, r->depthClip, sizeof r->keptClip);
+	r->keptDone = r->depthDone;
+	r->depthKept = true;
+	int32_t p[4][4];
+	int const n = depthPieces(r, p);
+	for (int i = 0; i < n; i++) gfxCopyTexture(r->device, r->keptDepth, p[i][0] * s, p[i][1] * s, r->depth, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s);
+}
+
+static bool tileSame(const uint16_t* a, const uint16_t* b, int tx, int ty) {
+	size_t const at = (size_t) ty * TILE_H * 1024 + (size_t) tx * TILE_W;
+	for (size_t row = 0; row < TILE_H; row++) {
+		if (memcmp(a + at + row * 1024, b + at + row * 1024, TILE_W * sizeof *a)) return false;
+	}
+	return true;
+}
+
+// Takes a rectangle of tiles (in VRAM pixels) out of a set: a row's first run of them, as far down as the
+// rows below have the same run. Returns false once the set is empty.
+static bool tileRunTaken(uint32_t* tiles, int rows, int32_t* x, int32_t* y, int32_t* w, int32_t* h) {
+	for (int ty = 0; ty < rows; ty++) {
+		if (!tiles[ty]) continue;
+		int tx = 0, end;
+		while (!(tiles[ty] >> tx & 1)) tx++;
+		for (end = tx; tiles[ty] >> end & 1; end++) {}
+		uint32_t const run = (1u << end) - (1u << tx);
+		int last = ty;
+		for (; last < rows && (tiles[last] & run) == run; last++) tiles[last] &= ~run;
+		*x = tx * TILE_W, *y = ty * TILE_H, *w = (end - tx) * TILE_W, *h = (last - ty) * TILE_H;
+		return true;
+	}
+	return false;
+}
+
+void glrReload(struct Glr* r, const uint16_t* vram, const uint16_t* before) {
+	uint32_t back[1024 / TILE_H] = { 0 }, up[1024 / TILE_H] = { 0 };
+	int const rows = r->lines / TILE_H, s = r->scale;
+	bool whole = r->keptVram != NULL;
+	for (int ty = 0; ty < rows; ty++) {
+		for (int tx = 0; tx < 16; tx++) {
+			if (r->keptVram && tileSame(vram, r->keptVram, tx, ty)) {
+				back[ty] |= r->moved[ty] & 1u << tx;
+				continue;
+			}
+			whole = false;
+			if (!before || !tileSame(vram, before, tx, ty)) up[ty] |= 1u << tx;
+		}
+	}
+	flush(r);
+	resolve(r);
+	endPass(r);
+	int32_t x, y, w, h;
+	while (tileRunTaken(back, rows, &x, &y, &w, &h)) {
+		gfxCopyTexture(r->device, r->target, x * s, y * s, r->kept, x * s, y * s, w * s, h * s);
+		if (r->keptMsaa) {
+			gfxCopyTexture(r->device, r->msaa, x * s, y * s, r->keptMsaa, x * s, y * s, w * s, h * s);
+		} else if (r->msaa && !r->transient) {
+			vramPassOver(r, x, y, x + w, y + h);
+			useBlit(r, BLIT_COPY, BLEND_NONE, r->kept, GFX_NEAREST);
+			blitRect(r, x, y, w, h, x, y, false);
+			endPass(r);
+		}
+		markDirty(r, x, y, x + w, y + h);
+		for (int ty = y / TILE_H; ty < (y + h) / TILE_H; ty++) r->moved[ty] &= ~((1u << (x + w) / TILE_W) - (1u << x / TILE_W));
+	}
+	while (tileRunTaken(up, rows, &x, &y, &w, &h)) glrUpload(r, vram, x, y, w, h, false);
+	if (!r->depth) return;
+	if (whole && r->depthKept) {
+		flush(r);
+		endPass(r);
+		memcpy(r->depthClip, r->keptClip, sizeof r->depthClip);
+		r->depthDone = r->keptDone;
+		int32_t p[4][4];
+		int const n = depthPieces(r, p);
+		for (int i = 0; i < n; i++) gfxCopyTexture(r->device, r->depth, p[i][0] * s, p[i][1] * s, r->keptDepth, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s);
+	} else {
+		depthCleared(r, 0, 0, 1024, r->lines);
+	}
+}
+
 static void surfaces(struct Glr* r) {
 	resolve(r);
 	endPass(r);
@@ -1107,10 +1227,15 @@ static void surfaces(struct Glr* r) {
 	if (again && r->msaa) {
 		gfxDestroyTexture(r->device, r->msaa);
 		r->msaa = NULL;
+		if (r->keptMsaa) gfxDestroyTexture(r->device, r->keptMsaa);
+		r->keptMsaa = NULL;
 	}
 	if (r->depth && (again || !depth)) {
 		gfxDestroyTexture(r->device, r->depth);
 		r->depth = NULL;
+		if (r->keptDepth) gfxDestroyTexture(r->device, r->keptDepth);
+		r->keptDepth = NULL;
+		r->depthKept = false;
 	}
 	if (again && samples > 1) {
 		unsigned const usage = GFX_TEXTURE_TARGET | (transient ? GFX_TEXTURE_TRANSIENT : 0);
