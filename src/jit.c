@@ -81,6 +81,72 @@ static uint32_t idleReads(uint32_t instr) {
 	return 1u << rs;
 }
 
+// The Fast mode: whether the block's instruction i, a load, can write its register at once, the
+// next instruction (in the block) not naming it in either register field.
+bool immediateLoad(struct Block* b, int i) {
+	uint32_t instr = b->words[i];
+	int op = instr >> 26, rt = instr >> 16 & 31;
+	if (!b->fast || op < 0x20 || op > 0x25 || op == 0x22 || i + 1 >= b->count) return false;
+	uint32_t next = b->words[i + 1];
+	return rt != (int) (next >> 21 & 31) && rt != (int) (next >> 16 & 31);
+}
+
+// The Fast mode: whether the block's conditional branch at i can be decided at the block's end, its
+// compiled delay slot writing neither register it compares and no load in flight changing one.
+bool lateBranch(struct Block* b, const bool* inl, int i, int pending) {
+	uint32_t instr = b->words[i];
+	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
+	if (!b->fast || !b->delay || i != b->count - 2 || !inl[i + 1]) return false;
+	if (op == 0x02 || op == 0x03) return true;
+	if (op != 0x01 && (op < 0x04 || op > 0x07)) return false;
+	if (op == 0x01 && (rt & 0x1E) == 0x10) return false;
+	bool two = op == 0x04 || op == 0x05;
+	if (pending == DYNAMIC || pending == rs || (two && pending == rt)) return false;
+	int w = written(b->words[i + 1]);
+	return !w || (w != rs && !(two && w == rt));
+}
+
+static bool aluInlinable(uint32_t instr) {
+	int op = instr >> 26, fn = instr & 63;
+	if (op == 0) {
+		return fn == 0x00 || fn == 0x02 || fn == 0x03 || fn == 0x04 || fn == 0x06 || fn == 0x07 ||
+		       (fn >= 0x10 && fn <= 0x13) || (fn >= 0x18 && fn <= 0x1B) || (fn >= 0x20 && fn <= 0x27) ||
+		       fn == 0x2A || fn == 0x2B;
+	}
+	return op >= 0x08 && op <= 0x0F;
+}
+
+static bool gteInlinable(uint32_t instr) {
+	int rs = instr >> 21 & 31;
+	return (instr & 0x02000000) || rs == 0 || rs == 2 || rs == 4 || rs == 6;
+}
+
+// Whether the block's instruction i is compiled (otherwise it goes through the interpreter).
+bool inlinable(struct Block* b, int i) {
+	uint32_t instr = b->words[i];
+	int op = instr >> 26;
+	// With PGXP, loads, stores and the GTE's moves go through the interpreter, which follows them
+	if (PGXP_GetModes() && ((op >= 0x20 && op <= 0x2E) || op == 0x32 || op == 0x3A || (op == 0x12 && !(instr & 0x02000000)) ||
+	                        cpuPgxpTracked(instr))) {
+		return false;
+	}
+	if ((op == 0x22 || op == 0x26) && b->fast) return i > 0;
+	if ((op == 0x2A || op == 0x2E) && b->fast) return true;
+	if (op >= 0x20 && op <= 0x25 && op != 0x22) return true;
+	if (op == 0x28 || op == 0x29 || op == 0x2B) return true;
+	if (op == 0x12) return gteInlinable(instr);
+	if (op == 0x32 || op == 0x3A) return true;
+	if (kind(instr) == 2) return b->delay && i == b->count - 2;
+	return aluInlinable(instr);
+}
+
+// The Fast mode: the instructions whose fast path reads the cycle count (the GTE's and the
+// multiplier's waits); the others' cycles wait until a call into C or the block's end.
+bool readsCycles(uint32_t instr) {
+	int op = instr >> 26, fn = instr & 63;
+	return op == 0x12 || op == 0x32 || op == 0x3A || (op == 0 && fn >= 0x10 && fn <= 0x1B);
+}
+
 // The Fast mode: whether the block is a loop on itself that each time round does the same with what
 // it reads, its registers written before they're read and its loads' addresses the same: ALU
 // instructions (not those that trap) and loads, nothing stored. Its loads are noted for jitIdle.
@@ -315,6 +381,8 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	// (the Fast mode runs the BIOS ROM's code on Exact's timing: its CD loader needs it)
 	b->fast = fastMode(p) && !(b->uncached && p->mode == MODE_FAST);
 	b->balanced = b->fast && p->mode == MODE_BALANCED;
+	// (the operations have no Exact timing: the interpreter runs that code)
+	if (j->ops && !b->fast) return NULL;
 	b->dead = false;
 	b->exitSite[0] = b->exitSite[1] = NULL;
 	b->inHead = -1;
@@ -337,7 +405,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	}
 	if (!b->count) return NULL;
 	b->lines = ((pc + 4 * b->count - 4) >> 4) - (pc >> 4) + 1;
-	b->idle = b->idleCompiled = IDLE_LOOPS && idleLoop(b);
+	b->idle = b->idleCompiled = (IDLE_LOOPS || j->ops) && idleLoop(b);
 	for (int i = 0; i < b->lines; i++) {
 		// A line the cache doesn't hold as the block has it yet gets a generation that can't match
 		b->gen[i] = c->icacheGen[((pc >> 4) + i) & 255] - !lineHeld(c, b, i);
@@ -346,7 +414,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	static const int order[3] = { CAREFUL, GENERIC, CLEAN };
 	for (int o = b->fast ? 1 : 0; o < (b->fast ? 2 : 3); o++) {
 		int version = order[o];
-		if (SPLIT_COLD && b->fast) {
+		if (SPLIT_COLD && b->fast && !j->ops) {
 			// The code that runs to the chunk's hot part, the rest to its cold part (a new chunk if full)
 			uint8_t *start, *end, *hotEnd;
 			for (int tries = 0;; tries++) {
@@ -372,12 +440,12 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 		}
 		uint8_t* start = j->arena + j->used;
 		uint8_t* hotEnd;
-		uint8_t* end = backendCompile(j, b, version, start, j->arena + ARENA_SIZE, NULL, NULL, &hotEnd);
+		uint8_t* end = j->ops ? opsCompile(j, b, start, j->arena + ARENA_SIZE) : backendCompile(j, b, version, start, j->arena + ARENA_SIZE, NULL, NULL, &hotEnd);
 		if (!end) {
 			if (mayFlush) jitFlush(p);
 			return NULL;
 		}
-		backendFlush(start, end);
+		if (!j->ops) backendFlush(start, end);
 		faultsCommit(j);
 		j->used = (size_t) (end - j->arena + 15) & ~(size_t) 15;
 		b->body[version] = start;
@@ -443,7 +511,8 @@ static void linkDirect(struct Jit* j, struct Block** slot, struct Block* t) {
 	struct Block* b = &j->blocks[i];
 	int s = (int) (slot - b->link);
 	if (!b->exitSite[s] || !t->fast || t->dead) return;
-	backendPatchJump(b->exitSite[s], t->body[GENERIC]);
+	if (j->ops) opsPatchJump(b->exitSite[s], t->body[GENERIC]);
+	else backendPatchJump(b->exitSite[s], t->body[GENERIC]);
 	b->inNext[s] = t->inHead;
 	t->inHead = i * 2 + s;
 }
@@ -606,7 +675,9 @@ static void fastClaim(struct Jit* j) {
 }
 
 static void fastCreate(struct Psx* p, struct Jit* j) {
-	if (p->memFd < 0) return;
+	// (PSX_FASTMEM=0: without it, for comparing with the interpreter's blocks: its reads all take RAM's time)
+	const char* map = getenv("PSX_FASTMEM");
+	if (p->memFd < 0 || (map && !strcmp(map, "0"))) return;
 	uint8_t* m = mmap(NULL, FAST_CODE + FAST_SPACE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (m == MAP_FAILED) return;
 	j->fastCode = m;
@@ -668,11 +739,22 @@ void jitRom(struct Psx* p) {
 #endif
 }
 
-bool jitCreate(struct Psx* p) {
+// The code every block shares.
+static void stubs(struct Psx* p, struct Jit* j) {
+	if (j->ops) {
+		opsStubs(j);
+		return;
+	}
+	backendStubs(p, j);
+	backendFlush(j->arena, j->arena + j->used);
+}
+
+static bool create(struct Psx* p, bool ops) {
 	struct Jit* j = calloc(1, sizeof *j);
 	if (!j) return false;
 	j->clock = 100;
-	j->arena = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	j->ops = ops;
+	j->arena = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | (ops ? 0 : PROT_EXEC), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	j->pages = calloc(PAGES + TABLE_SIZE, sizeof *j->pages);
 	j->table = j->pages ? (struct Block**) (j->pages + PAGES) : NULL;
 	ramPages(p, j);
@@ -685,11 +767,10 @@ bool jitCreate(struct Psx* p) {
 	}
 	GTE_Power();
 #if FASTMEM
-	if (j->arena != MAP_FAILED && j->code) fastCreate(p, j);
+	if (j->arena != MAP_FAILED && j->code && !ops) fastCreate(p, j);
 #endif
 	if (j->arena != MAP_FAILED && j->table && j->blocks) {
-		backendStubs(p, j);
-		backendFlush(j->arena, j->arena + j->used);
+		stubs(p, j);
 	}
 	if (j->arena == MAP_FAILED || !j->table || !j->blocks || !j->code) {
 #if FASTMEM
@@ -704,6 +785,21 @@ bool jitCreate(struct Psx* p) {
 	}
 	p->jit = j;
 	return true;
+}
+
+bool jitCreate(struct Psx* p) {
+	return create(p, false);
+}
+
+// The interpreter's blocks (jit/ops/backend.c): the same without code made for the host.
+bool jitCreateOps(struct Psx* p) {
+	return create(p, true);
+}
+
+// Whether blocks run in the mode the machine is in.
+bool jitRuns(const struct Psx* p) {
+	const struct Jit* j = p->jit;
+	return j && !(j->ops && p->mode == MODE_EXACT);
 }
 
 void jitFree(struct Psx* p) {
@@ -763,8 +859,7 @@ void jitFlush(struct Psx* p) {
 	j->idleBlock = NULL;
 	memset(j->loops, 0, sizeof j->loops);
 	j->stats[5]++;
-	backendStubs(p, j);
-	backendFlush(j->arena, j->arena + j->used);
+	stubs(p, j);
 }
 
 bool jitRun(struct Psx* p, int64_t until) {
@@ -857,7 +952,8 @@ static bool ramFast(const struct Block* b) {
 static void retire(struct Psx* p, struct Jit* j, struct Block* b) {
 	b->dead = true;
 	for (int32_t in = b->inHead; in >= 0; in = j->blocks[in >> 1].inNext[in & 1]) {
-		backendUnpatchJump(j->blocks[in >> 1].exitSite[in & 1]);
+		if (j->ops) opsPatchJump(j->blocks[in >> 1].exitSite[in & 1], NULL);
+		else backendUnpatchJump(j->blocks[in >> 1].exitSite[in & 1]);
 	}
 	b->inHead = -1;
 	b->checked = p->cpu.icacheChanges - 1;

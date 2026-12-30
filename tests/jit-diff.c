@@ -9,7 +9,8 @@
 // Build: cmake --build build --target jit-diff-test
 // Run:   build/jit-diff-test [trials [first seed]]   (DIFF_FINE=n: chunks of one cycle, n of them; DIFF_SWEEP=n:
 //        the first cycle, up to n, where the two part; DIFF_VERBOSE=1 lists what differs;
-//        DIFF_CLOCK=n: the CPU at n percent of its clock)
+//        DIFF_CLOCK=n: the CPU at n percent of its clock; DIFF_OPS=1 with PSX_MODE=fast or balanced: the
+//        interpreter's blocks against the recompiler, whose timing they have)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,12 +153,13 @@ static uint64_t hashSnap(const struct Snap* s) {
 	return h;
 }
 
+static int first, second = 1;  // what's compared: 0 the interpreter, 1 the recompiler, 2 the interpreter's blocks
 static int fine;            // DIFF_FINE: chunks of one cycle, to find where the two first part
 static int64_t sweepUntil;  // DIFF_SWEEP: one chunk of exactly this many cycles
 
 // Runs the program for `chunks` chunks of cycles; each chunk's hash into hashes, the last one's state into last
 static void run(const uint32_t* prog, int n, uint32_t seed, int jit, int64_t total, int chunks, int stop, uint64_t* hashes, struct Snap* last) {
-	setenv("PSX_JIT", jit ? "1" : "0", 1);
+	setenv("PSX_JIT", !jit ? "0" : jit == 2 ? "ops" : "1", 1);
 	static int runs;
 	runs++;
 	struct Psx* p = psxCreate();
@@ -251,16 +253,21 @@ static const char* compare(const struct Snap* a, const struct Snap* b) {
 
 int main(int argc, char** argv) {
 	int trials = argc > 1 ? atoi(argv[1]) : 200;
-	uint32_t first = argc > 2 ? (uint32_t) strtoul(argv[2], NULL, 0) : 1;
+	uint32_t firstSeed = argc > 2 ? (uint32_t) strtoul(argv[2], NULL, 0) : 1;
 	setenv("PSX_MODE", "exact", 0);  // (PSX_MODE=balanced or fast with 0 frames to compare: just the times and a run that finishes)
 	setenv("PSX_GPU_THREAD", "0", 1);
 	static uint32_t prog[MAX_WORDS];
 	static struct Snap a, b;
 	static uint64_t ha[4096], hb[4096];
 	fine = getenv("DIFF_FINE") != NULL;
+	if (getenv("DIFF_OPS")) {
+		setenv("PSX_FASTMEM", "0", 1);
+		first = 1;
+		second = 2;
+	}
 	int bad = 0;
 	for (int t = 0; t < trials; t++) {
-		uint32_t seed = first + (uint32_t) t;
+		uint32_t seed = firstSeed + (uint32_t) t;
 		rngState = (uint64_t) seed * 0x2545F4914F6CDD1Dull + 99;
 		int n = 24 + (int) below(MAX_WORDS - 24);
 		memset(prog, 0, sizeof prog);
@@ -272,8 +279,8 @@ int main(int argc, char** argv) {
 		if (getenv("DIFF_SWEEP")) {
 			// The shortest run that ends with the two apart: where they first part, to the cycle
 			for (sweepUntil = 1; sweepUntil <= atoi(getenv("DIFF_SWEEP")); sweepUntil++) {
-				run(prog, n, seed, 0, total, 1, 1, ha, &a);
-				run(prog, n, seed, 1, total, 1, 1, hb, &b);
+				run(prog, n, seed, first, total, 1, 1, ha, &a);
+				run(prog, n, seed, second, total, 1, 1, hb, &b);
 				if (getenv("DIFF_TRACE") && sweepUntil + 25 > atoi(getenv("DIFF_SWEEP"))) {
 					printf("  %lld: pc %08x vs %08x, next %08x vs %08x, branched %d vs %d, inDelay %d vs %d, cycles %lld vs %lld\n", (long long) sweepUntil, a.cpu.pc,
 					       b.cpu.pc, a.cpu.next, b.cpu.next, a.cpu.branched, b.cpu.branched, a.cpu.inDelay, b.cpu.inDelay, (long long) a.cycles, (long long) b.cycles);
@@ -294,13 +301,13 @@ int main(int argc, char** argv) {
 			sweepUntil = 0;
 			continue;
 		}
-		run(prog, n, seed, 0, total, chunks, chunks, ha, NULL);
-		run(prog, n, seed, 1, total, chunks, chunks, hb, NULL);
+		run(prog, n, seed, first, total, chunks, chunks, ha, NULL);
+		run(prog, n, seed, second, total, chunks, chunks, hb, NULL);
 		for (int ch = 0; ch < chunks; ch++) {
 			if (ha[ch] == hb[ch]) continue;
 			// Again to the chunk that differs, to say how
-			run(prog, n, seed, 0, total, chunks, ch + 1, ha, &a);
-			run(prog, n, seed, 1, total, chunks, ch + 1, hb, &b);
+			run(prog, n, seed, first, total, chunks, ch + 1, ha, &a);
+			run(prog, n, seed, second, total, chunks, ch + 1, hb, &b);
 			bool again = ha[ch] != hb[ch];
 			const char* why = compare(&a, &b);
 			if (!why && !again) why = "(not repeatable: the first run's state is not the second's)";

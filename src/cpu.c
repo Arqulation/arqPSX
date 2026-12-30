@@ -923,7 +923,8 @@ int cpuJitLoad(struct Psx* p, uint32_t pc, uint32_t instr, int delay) {
 #include "cpu-loop.h"
 
 void cpuRun(struct Psx* p, int64_t until) {
-	if (!p->jit && plainRun(p)) {
+	bool const blocks = jitRuns(p);
+	if (!blocks && plainRun(p)) {
 		cpuLoop(p, until);
 		return;
 	}
@@ -931,7 +932,7 @@ void cpuRun(struct Psx* p, int64_t until) {
 		if (p->cycles >= p->nextEvent) {
 			psxEvents(p);
 		}
-		if (p->jit && !p->cpu.branched && !irqPending(p) && jitRun(p, until)) {
+		if (blocks && !p->cpu.branched && !irqPending(p) && jitRun(p, until)) {
 			continue;
 		}
 		cpuStep(p);

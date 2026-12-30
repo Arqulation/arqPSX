@@ -9,6 +9,14 @@ bool jitCreate(struct Psx* p) {
 	return false;
 }
 
+bool jitCreateOps(struct Psx* p) {
+	return false;
+}
+
+bool jitRuns(const struct Psx* p) {
+	return false;
+}
+
 void jitFree(struct Psx* p) {
 }
 

@@ -62,6 +62,7 @@ struct Block {
 };
 
 struct Jit {
+	bool ops;  // the blocks are operations for opsStubs' runner, not the host's code
 	uint8_t* arena;
 	size_t used;
 	void (*enter)(struct Psx*, int64_t, uint8_t*);
@@ -177,9 +178,12 @@ void jitIdle(struct Psx* p, struct Block* b, int64_t limit);
 uint8_t* jitEnterMiss(struct Psx* p, uint32_t pc);
 uint8_t* jitLineMiss(struct Psx* p, struct Block* b, int k, int i);
 uint8_t* jitLink(struct Psx* p, struct Block** slot, uint32_t pc);
+bool immediateLoad(struct Block* b, int i);
+bool lateBranch(struct Block* b, const bool* inl, int i, int pending);
+bool inlinable(struct Block* b, int i);
+bool readsCycles(uint32_t instr);
 
 // The compiler's state as each instruction leaves it (jit-compile.h).
-bool lateBranch(struct Block* b, const bool* inl, int i, int pending);
 bool flagBranch(struct Block* b, const bool* inl, int i);
 void stUses(struct Compile* k, int reg);
 void stCommit(struct Compile* k, int reg);
@@ -196,5 +200,11 @@ void backendStubs(struct Psx* p, struct Jit* j);
 void backendFlush(uint8_t* start, uint8_t* end);
 void backendPatchJump(uint8_t* site, uint8_t* to);
 void backendUnpatchJump(uint8_t* site);
+
+// The same of the interpreter's blocks (jit/ops/backend.c), which are data: Fast and Balanced only. A NULL
+// jump goes through its link again.
+uint8_t* opsCompile(struct Jit* j, struct Block* b, uint8_t* start, uint8_t* end);
+void opsStubs(struct Jit* j);
+void opsPatchJump(uint8_t* site, uint8_t* to);
 
 #endif

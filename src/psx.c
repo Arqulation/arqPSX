@@ -80,7 +80,9 @@ struct Psx* psxCreate(void) {
 	p->gp0Address = ~0u;
 	p->lightpenLine = -1;
 	const char* jit = getenv("PSX_JIT");
-	if (!jit || strcmp(jit, "0")) {
+	if (jit && !strcmp(jit, "ops")) {
+		jitCreateOps(p);
+	} else if (!jit || strcmp(jit, "0")) {
 		jitCreate(p);
 	}
 	return p;

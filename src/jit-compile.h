@@ -7,31 +7,6 @@
 // The parts of compiling a block that don't depend on the host CPU. Each backend includes this
 // at its end, after its struct Compile and the pieces of code below put together.
 
-// The Fast mode: whether the block's instruction i, a load, can write its register at once, the
-// next instruction (in the block) not naming it in either register field.
-static bool immediateLoad(struct Block* b, int i) {
-	uint32_t instr = b->words[i];
-	int op = instr >> 26, rt = instr >> 16 & 31;
-	if (!b->fast || op < 0x20 || op > 0x25 || op == 0x22 || i + 1 >= b->count) return false;
-	uint32_t next = b->words[i + 1];
-	return rt != (int) (next >> 21 & 31) && rt != (int) (next >> 16 & 31);
-}
-
-// The Fast mode: whether the block's conditional branch at i can be decided at the block's end, its
-// compiled delay slot writing neither register it compares and no load in flight changing one.
-bool lateBranch(struct Block* b, const bool* inl, int i, int pending) {
-	uint32_t instr = b->words[i];
-	int op = instr >> 26, rs = instr >> 21 & 31, rt = instr >> 16 & 31;
-	if (!b->fast || !b->delay || i != b->count - 2 || !inl[i + 1]) return false;
-	if (op == 0x02 || op == 0x03) return true;
-	if (op != 0x01 && (op < 0x04 || op > 0x07)) return false;
-	if (op == 0x01 && (rt & 0x1E) == 0x10) return false;
-	bool two = op == 0x04 || op == 0x05;
-	if (pending == DYNAMIC || pending == rs || (two && pending == rt)) return false;
-	int w = written(b->words[i + 1]);
-	return !w || (w != rs && !(two && w == rt));
-}
-
 // The Fast mode: whether the block's conditional branch at i, not late, can keep which way it goes
 // (taken or not) in a host register over its compiled delay slot, which calls no C on its way.
 bool flagBranch(struct Block* b, const bool* inl, int i) {
@@ -41,40 +16,6 @@ bool flagBranch(struct Block* b, const bool* inl, int i) {
 	if (op != 0x01 && (op < 0x04 || op > 0x07)) return false;
 	if (op == 0x01 && (rt & 0x1E) == 0x10) return false;
 	return sop != 0x12 && sop != 0x32 && sop != 0x3A && !(sop == 0 && fn >= 0x10 && fn <= 0x1B);
-}
-
-static bool aluInlinable(uint32_t instr) {
-	int op = instr >> 26, fn = instr & 63;
-	if (op == 0) {
-		return fn == 0x00 || fn == 0x02 || fn == 0x03 || fn == 0x04 || fn == 0x06 || fn == 0x07 ||
-		       (fn >= 0x10 && fn <= 0x13) || (fn >= 0x18 && fn <= 0x1B) || (fn >= 0x20 && fn <= 0x27) ||
-		       fn == 0x2A || fn == 0x2B;
-	}
-	return op >= 0x08 && op <= 0x0F;
-}
-
-static bool gteInlinable(uint32_t instr) {
-	int rs = instr >> 21 & 31;
-	return (instr & 0x02000000) || rs == 0 || rs == 2 || rs == 4 || rs == 6;
-}
-
-// Whether the block's instruction i is compiled (otherwise it goes through the interpreter).
-static bool inlinable(struct Block* b, int i) {
-	uint32_t instr = b->words[i];
-	int op = instr >> 26;
-	// With PGXP, loads, stores and the GTE's moves go through the interpreter, which follows them
-	if (PGXP_GetModes() && ((op >= 0x20 && op <= 0x2E) || op == 0x32 || op == 0x3A || (op == 0x12 && !(instr & 0x02000000)) ||
-	                        cpuPgxpTracked(instr))) {
-		return false;
-	}
-	if ((op == 0x22 || op == 0x26) && b->fast) return i > 0;
-	if ((op == 0x2A || op == 0x2E) && b->fast) return true;
-	if (op >= 0x20 && op <= 0x25 && op != 0x22) return true;
-	if (op == 0x28 || op == 0x29 || op == 0x2B) return true;
-	if (op == 0x12) return gteInlinable(instr);
-	if (op == 0x32 || op == 0x3A) return true;
-	if (kind(instr) == 2) return b->delay && i == b->count - 2;
-	return aluInlinable(instr);
 }
 
 // Whether a compiled instruction may leave its fast path for the interpreter.
@@ -273,13 +214,6 @@ static void stFlushCycles(struct Compile* k) {
 		bAddSteps(k, k->st.steps);
 		k->st.steps = 0;
 	}
-}
-
-// The Fast mode: the instructions whose fast path reads the cycle count (the GTE's and the
-// multiplier's waits); the others' cycles wait until a call into C or the block's end.
-static bool readsCycles(uint32_t instr) {
-	int op = instr >> 26, fn = instr & 63;
-	return op == 0x12 || op == 0x32 || op == 0x3A || (op == 0 && fn >= 0x10 && fn <= 0x1B);
 }
 
 // Memory gets everything the compiler kept to itself.

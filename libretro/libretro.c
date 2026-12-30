@@ -1305,7 +1305,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 	lastAspect = 0;
 	const char* mode = optionValue(environ_cb, "arq_psx_mode");
 	if (mode) psx->mode = psxMode(mode);
-	if (!strcmp(optionValue(environ_cb, "arq_psx_cpu") ? optionValue(environ_cb, "arq_psx_cpu") : "", "Interpreter")) jitFree(psx);
+	if (!strcmp(optionValue(environ_cb, "arq_psx_cpu") ? optionValue(environ_cb, "arq_psx_cpu") : "", "Interpreter")) {
+		jitFree(psx);
+		if (!getenv("PSX_JIT") || strcmp(getenv("PSX_JIT"), "0")) jitCreateOps(psx);
+	}
 	psx->cdReadSpeed = cdSpeed("arq_psx_cd_read", false);
 	psx->cdSeekSpeed = cdSpeed("arq_psx_cd_seek", true);
 	if (optionValue(environ_cb, "arq_psx_draw_threads")) psx->gpuWorkers = !strcmp(optionValue(environ_cb, "arq_psx_draw_threads"), "2") ? 2 : !strcmp(optionValue(environ_cb, "arq_psx_draw_threads"), "Auto") ? 0 : 1;
