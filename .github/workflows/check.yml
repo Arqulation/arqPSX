@@ -1,0 +1,16 @@
+# Each pull request: the added lines are tidy, the libretro cores build, the tests pass and each core
+# loads, by Arqulators' check workflow. It only reads, and publishes nothing.
+name: check
+on: pull_request
+permissions:
+  contents: read
+# One at a time for each pull request; a new push stops the check of the last.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    uses: Arqulation/Arqulators/.github/workflows/check.yml@main
+    with:
+      compiler: clang
+      tests: all bios-options-test controller-options-test gpu-progressive-test hardware-unload-test jit-handlers-test openbios-card-test cd-speed-test delay-slot-exception-test state-check-test jit-diff-test arcade-sets-test
