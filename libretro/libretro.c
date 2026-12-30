@@ -656,9 +656,8 @@ static float ownAspect(int width, int height) {
 	return 4.0f / 3.0f;
 }
 
-// The aspect ratio to report: as it's seen, so a picture turned a quarter has its sides swapped. A frontend that
-// refused the rotation gets the picture's own. (RetroArch swaps that itself with Allow Rotate off, and so shows it
-// too narrow, but a frontend that knows no rotation doesn't.)
+// The aspect ratio to report: as it's seen once turned, so a picture turned a quarter has its sides swapped. A
+// frontend that isn't to turn it (RetroArch with Allow Rotate off) swaps them back.
 static float aspect(int width, int height) {
 	float const own = ownAspect(width, height);
 	return pictureTurned() ? 1.0f / own : own;
@@ -762,7 +761,9 @@ static void rotation(void) {
 	const char* value = optionValue(environ_cb, "arq_psx_rotation");
 	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
 	if (psx && psx->board) r = (r + arcadeRotation()) & 3;
-	if (r != rotationSet && environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r)) rotationSet = r;
+	if (r == rotationSet) return;
+	environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, &r);
+	rotationSet = r;
 }
 
 // Frame skip's Auto: the frontend's sound buffer running low. Never in netplay, where it would
