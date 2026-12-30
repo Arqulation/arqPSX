@@ -117,6 +117,14 @@ endif()
 add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/arcade.c)
 target_link_libraries(arq_psx_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+# Only retro_* leaves the core: what the libraries linked in it define (zlib's functions among them) would
+# otherwise be exported too, and the frontend's own of the same name could be called instead
+if(APPLE)
+	# Apple's linker has no version script; it exports by name and refuses undefined names by itself
+	target_link_options(arq_psx_libretro PRIVATE -Wl,-exported_symbol,_retro_*)
+elseif(NOT WIN32)
+	target_link_options(arq_psx_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
+endif()
 
 # A public-libretro-API regression using generated test ROMs (no user BIOS or games).
 add_executable(bios-options-test EXCLUDE_FROM_ALL tests/bios-options.c)
