@@ -243,6 +243,12 @@ if(NOT JIT_SOURCE STREQUAL src/jit/nojit.c)
 	endif()
 endif()
 
+# The loop without the recompiler against cpuStep on random programs
+add_executable(loop-diff-test EXCLUDE_FROM_ALL tests/loop-diff.c)
+target_link_libraries(loop-diff-test PRIVATE arq_psx)
+set_target_properties(loop-diff-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+add_test(NAME loop-diff COMMAND loop-diff-test 20000)
+
 # The arcade sets' loader on sets the player has (tests/arcade-sets.c): nothing is run
 add_executable(arcade-sets-test EXCLUDE_FROM_ALL tests/arcade-sets.c)
 target_link_libraries(arcade-sets-test PRIVATE arq_psx)
