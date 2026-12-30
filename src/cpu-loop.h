@@ -8,8 +8,8 @@
 //
 // Most of cpuStep's work is the load in flight and the cycles it hides, so each instruction is there three
 // times (cpu-loop-ops.h): CLEAN, with no load in flight and nothing hidden: a cycle and its result; LOADED,
-// right after a load; and HIDING, after that until the hidden cycles run out. What none of them does (devices,
-// exceptions, coprocessor 0) is left to executeInstr, before anything has changed.
+// right after a load; and HIDING, after that until the hidden cycles run out. What none of them does (stores
+// to devices, exceptions, coprocessor 0) is left to executeInstr, before anything has changed.
 
 enum { CLEAN_WAY, LOADED_WAY, HIDING_WAY };
 
@@ -236,6 +236,11 @@ static inline uint8_t* plainMemory(struct Psx* p, uint32_t a) {
 	return NULL;
 }
 
+// Whether a is one of the devices' registers, for a load (their time, and what they hand back, is the bus's).
+static inline bool deviceRegister(uint32_t a) {
+	return (a & 0x1FFFF000) == 0x1F801000 && a < 0xC0000000;
+}
+
 // Which of the registers have cycles hidden, a bit each; and the others' counts zeroed again.
 static inline uint32_t hiddenBits(const struct Cpu* c) {
 	uint32_t bits = 0;
@@ -339,6 +344,11 @@ step:
 	c->branched = slot == op;
 	cpuStep(p);
 	goto again;
+	// After a load from a device, which may have changed what comes when
+afterDevice:
+	limit = p->nextEvent < until ? p->nextEvent : until;
+	if (cycles >= limit || irqPending(p)) goto leave;
+	goto *(&&cleanSlow + op->way[LOADED_WAY]);
 slowNone:
 	loadReg = NO_LOAD;
 slow:

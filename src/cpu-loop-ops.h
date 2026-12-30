@@ -302,13 +302,14 @@ L(BltzBack): BRANCH_BACK((int32_t) S < 0);
 L(BgezBack): BRANCH_BACK((int32_t) S >= 0);
 
 // The address: RAM or the scratchpad (inScratch), aligned; anywhere else is cpuStep's
-#define ADDRESS(mask) \
+#define ADDRESS(mask) ADDRESS_OR(mask, SLOW)
+#define ADDRESS_OR(mask, elsewhere) \
 	uint32_t const a = S + op->value; \
 	uint8_t* at = plainMemory(p, a); \
 	bool inScratch = false; \
 	if (__builtin_expect(a & (mask), 0)) SLOW; \
 	if (__builtin_expect(!at, 0)) { \
-		if (!scratchpad(a)) SLOW; \
+		if (!scratchpad(a)) elsewhere; \
 		at = p->scratch + (a & 0x3FF); \
 		inScratch = true; \
 	}
@@ -324,8 +325,26 @@ L(BgezBack): BRANCH_BACK((int32_t) S >= 0);
 			c->ldAbsorb = (uint8_t) time; \
 		} \
 	} while (0)
-#define LOAD(type, mask) do { \
-		ADDRESS(mask); \
+// (a device's register through the bus, which may look at the time and at where the program is)
+#define LOAD_DEVICE(type, read) do { \
+		if (!deviceRegister(a)) SLOW; \
+		CYCLE; \
+		COMMIT_UNLESS_SAME; \
+		c->pc = next->pc; \
+		c->next = next->pc + 4; \
+		c->absorbWhich = (uint8_t) which; \
+		hidden &= ~(1u << which); \
+		which = 0; \
+		p->cycles = cycles; \
+		loadValue = (uint32_t) (int32_t) (type) read(p, a); \
+		cycles = p->cycles; \
+		loadReg = op->rt; \
+		op = next; \
+		next = op + 1; \
+		goto afterDevice; \
+	} while (0)
+#define LOAD(type, mask, read) do { \
+		ADDRESS_OR(mask, LOAD_DEVICE(type, read)); \
 		type v; \
 		memcpy(&v, at, sizeof v); \
 		CYCLE; \
@@ -335,11 +354,11 @@ L(BgezBack): BRANCH_BACK((int32_t) S >= 0);
 		loadValue = (uint32_t) (int32_t) v; \
 		NEXT_LOADED; \
 	} while (0)
-L(Lb): LOAD(int8_t, 0);
-L(Lbu): LOAD(uint8_t, 0);
-L(Lh): LOAD(int16_t, 1);
-L(Lhu): LOAD(uint16_t, 1);
-L(Lw): LOAD(uint32_t, 3);
+L(Lb): LOAD(int8_t, 0, read8);
+L(Lbu): LOAD(uint8_t, 0, read8);
+L(Lh): LOAD(int16_t, 1, read16);
+L(Lhu): LOAD(uint16_t, 1, read16);
+L(Lw): LOAD(uint32_t, 3, read32);
 
 // (a load in flight to the same register is merged into, not written)
 #define LOAD_PART(merged) do { \
@@ -459,8 +478,10 @@ L(Swc2): {
 #undef GTE_WAIT
 #undef STORE
 #undef LOAD
+#undef LOAD_DEVICE
 #undef READ_TIME
 #undef ADDRESS
+#undef ADDRESS_OR
 #undef T
 #undef S
 #undef RESULT
