@@ -101,6 +101,13 @@ static int scaleOption(void);
 // The GPU renderer's internal resolution the frontend's framebuffer was last sized for.
 static int sizedScale;
 
+static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for this game (~0: none yet)
+
+// Whether the frontend turns the picture a quarter, either way
+static bool pictureTurned(void) {
+	return rotationSet != ~0u && (rotationSet & 1);
+}
+
 void retro_get_system_av_info(struct retro_system_av_info* info) {
 	bool pal = psx && psx->pal;
 	info->geometry.base_width = 320;
@@ -115,7 +122,7 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	}
 	info->geometry.max_width = 768 * scale;
 	info->geometry.max_height = 576 * scale;
-	info->geometry.aspect_ratio = 4.0f / 3.0f;
+	info->geometry.aspect_ratio = pictureTurned() ? 3.0f / 4.0f : 4.0f / 3.0f;
 	// A progressive field's rate, as most games run: 263 lines NTSC, 314 PAL
 	info->timing.fps = pal ? 53203425.0 / (3405.0 * 314) : 53693182.0 / (3412.5 * 263);
 	info->timing.sample_rate = 44100;
@@ -637,8 +644,8 @@ static int widescreen(void) {
 	return -1;
 }
 
-// The picture's aspect ratio for a width by height picture (the widescreen hack's, when it's on).
-static float aspect(int width, int height) {
+// The picture's aspect ratio for a width by height picture (the widescreen hack's, when it's on), before it's turned.
+static float ownAspect(int width, int height) {
 	int wide = widescreen();
 	const char* movie = optionValue(environ_cb, "arq_psx_movie_4_3");
 	bool movie43 = (psx->gpu.displayMode & 0x10) && !(movie && !strcmp(movie, "Off"));
@@ -647,6 +654,14 @@ static float aspect(int width, int height) {
 	if (value && !strcmp(value, "16:9")) return 16.0f / 9.0f;
 	if (value && !strcmp(value, "Native pixels")) return (float) width / (float) height;
 	return 4.0f / 3.0f;
+}
+
+// The aspect ratio to report: as it's seen, so a picture turned a quarter has its sides swapped. A frontend that
+// refused the rotation gets the picture's own. (RetroArch swaps that itself with Allow Rotate off, and so shows it
+// too narrow, but a frontend that knows no rotation doesn't.)
+static float aspect(int width, int height) {
+	float const own = ownAspect(width, height);
+	return pictureTurned() ? 1.0f / own : own;
 }
 
 static void glOptionsAt(struct Glr* glr, void* options) {
@@ -742,10 +757,7 @@ static const uint8_t* smoothChroma(const uint8_t* frame, int w, int h, int* pitc
 	return (const uint8_t*) out;
 }
 
-// The frontend turns the picture (libretro's rotations are counterclockwise); the aspect ratio stays
-// the picture's own, which the frontend turns with it.
-static unsigned rotationSet = ~0u;  // the rotation asked of the frontend for this game (~0: none yet)
-
+// The frontend turns the picture (libretro's rotations are counterclockwise).
 static void rotation(void) {
 	const char* value = optionValue(environ_cb, "arq_psx_rotation");
 	unsigned r = !value ? 0 : !strcmp(value, "90 clockwise") ? 3 : !strcmp(value, "180") ? 2 : !strcmp(value, "90 counterclockwise") ? 1 : 0;
@@ -1289,6 +1301,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	gpuOnlyToldOff = false;
 	psx->picture565 = format == RETRO_PIXEL_FORMAT_RGB565;
 	rotationSet = ~0u;
+	lastAspect = 0;
 	const char* mode = optionValue(environ_cb, "arq_psx_mode");
 	if (mode) psx->mode = psxMode(mode);
 	if (!strcmp(optionValue(environ_cb, "arq_psx_cpu") ? optionValue(environ_cb, "arq_psx_cpu") : "", "Interpreter")) jitFree(psx);
