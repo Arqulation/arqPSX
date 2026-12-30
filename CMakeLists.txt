@@ -122,9 +122,13 @@ endif()
 add_library(arq_psx_libretro SHARED libretro/libretro.c libretro/arcade.c)
 target_link_libraries(arq_psx_libretro arq_psx arqulators-libretro)
 set_target_properties(arq_psx_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+# Only retro_* leaves the core: what the libraries linked in it define (zlib's functions among them) would
+# otherwise be exported too, and the frontend's own of the same name could be called instead
 if(APPLE)
-	# The libretro API is all the core exports
+	# Apple's linker has no version script; it exports by name and refuses undefined names by itself
 	target_link_options(arq_psx_libretro PRIVATE -Wl,-exported_symbol,_retro_*)
+elseif(NOT WIN32)
+	target_link_options(arq_psx_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
 endif()
 
 # A public-libretro-API regression using generated test ROMs (no user BIOS or games).
@@ -143,6 +147,13 @@ set_target_properties(gpu-progressive-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_
 add_executable(gpu-threads-test EXCLUDE_FROM_ALL tests/gpu-threads.c)
 target_link_libraries(gpu-threads-test PRIVATE arq_psx)
 set_target_properties(gpu-threads-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+add_executable(state-layout-test EXCLUDE_FROM_ALL tests/state-layout.c)
+target_link_libraries(state-layout-test PRIVATE arq_psx)
+set_target_properties(state-layout-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+
+add_executable(cheat-code-test EXCLUDE_FROM_ALL tests/cheat-code.c)
+target_link_libraries(cheat-code-test PRIVATE arq_psx)
+set_target_properties(cheat-code-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_executable(hardware-unload-test EXCLUDE_FROM_ALL tests/hardware-unload.c)
@@ -189,6 +200,12 @@ add_test(NAME bios-options COMMAND bios-options-test)
 add_test(NAME controller-options COMMAND controller-options-test)
 add_test(NAME gpu-progressive COMMAND gpu-progressive-test)
 add_test(NAME gpu-threads COMMAND gpu-threads-test)
+add_test(NAME state-layout COMMAND state-layout-test)
+add_test(NAME cheat-code COMMAND cheat-code-test)
+if(TARGET hardware-unload-test)
+	add_test(NAME hardware-unload COMMAND hardware-unload-test)
+	set_tests_properties(hardware-unload PROPERTIES ENVIRONMENT EGL_PLATFORM=surfaceless SKIP_RETURN_CODE 77)
+endif()
 foreach(card_case card-patch-boundary patch-diagnostics exceptions exe-stack format failure transfer checksum rename load allocation chain recovery remapping load-removal api kernel load-change browser browser-icons audio devices change callback repair metadata metadata-ambiguous)
 	add_test(NAME openbios-card-${card_case} COMMAND openbios-card-test ${card_case})
 endforeach()

@@ -76,6 +76,12 @@ void glrUploaded(struct Glr*, const uint16_t* vram, int32_t x, int32_t y, int32_
 struct Texrep;
 void glrTexrep(struct Glr*, struct Texrep* t);
 
+// A rectangle was shown, copied from or read by the CPU, so what's in it is a finished picture. A game that
+// draws every frame into one area (or 480i a field at a time) starts the next one after that, with no depth
+// yet. Where it's still drawing, polygons drawn from then on are in the order the game gives them, as they
+// are without the depth buffer.
+void glrFinished(struct Glr*, int32_t x, int32_t y, int32_t w, int32_t h);
+
 // Draws everything and makes the picture: VRAM's displayed area (width by height VRAM pixels from
 // x, y; for 24-bit, width is in picture pixels), or black with the display off.
 void glrPicture(struct Glr*, int32_t x, int32_t y, int32_t width, int32_t height, bool mode24, bool off);
@@ -126,8 +132,8 @@ extern FILE* glrLogFile;
 // On GPUs that can read what they draw over (gfxCaps' framebufferFetch), semi-transparency can be blended
 // in the shader, so a semi-transparent textured primitive is drawn once instead of twice. 1 does this
 // always, 0 only for mode 0 with the mask test (which the blend unit can't do), and -1 (the default)
-// always on GL, where draws cost the CPU more. In CTR it made GL a bit faster and Vulkan a bit slower.
-// For measuring.
+// always on GL, where draws cost the CPU more, but not on Mesa's freedreno, which gets some of it wrong.
+// In CTR it made GL a bit faster and Vulkan a bit slower. For measuring.
 extern int glrFetch;
 // VRAM as drawn, at 1x (for tests).
 void glrReadVram(struct Glr*, uint16_t* vram);

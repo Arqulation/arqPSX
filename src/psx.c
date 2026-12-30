@@ -345,6 +345,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	STATE(s, magic);
 	STATE(s, version);
 	cpuState(p, s);
+	s->cyclesAt = s->pos;
 	STATE(s, p->cycles);
 	STATE(s, p->dmaSteal);
 	STATE(s, p->nextEvent);
@@ -408,37 +409,52 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	if (p->board) boardState(p, s);
 }
 
-static size_t stateSizeOf(struct Psx* p, uint32_t version) {
-	struct SaveState s = { NULL, 0, false, version == STATE_VERSION ? 0 : version };
+// The layout a state of that version has: its size, and where its parts are.
+static struct SaveState stateLayout(struct Psx* p, uint32_t version, bool narrow) {
+	struct SaveState s = { .version = version == STATE_VERSION ? 0 : version, .narrow = narrow };
 	psxState(p, &s);
-	return s.pos;
+	return s;
 }
 
 size_t psxStateSize(struct Psx* p) {
-	return stateSizeOf(p, STATE_VERSION);
+	return stateLayout(p, STATE_VERSION, false).pos;
 }
 
-// The size of the state at data, by the version it says (0: not a state this core loads).
-size_t psxStateSizeAt(struct Psx* p, const void* data, size_t size) {
+// The layout of the state at data, by the version it says (pos 0: not a state this core loads). Every
+// build saves the same one, but until 1.4.1 a 32-bit build's GPU part was 12 bytes shorter; the size
+// can't tell them apart, as what the libretro core adds after a state is 12 bytes too.
+static struct SaveState stateLayoutAt(struct Psx* p, const void* data, size_t size) {
+	struct SaveState none = { 0 };
 	uint32_t version;
-	if (size < 8 || memcmp(data, "APSX", 4)) return 0;
+	if (size < 8 || memcmp(data, "APSX", 4)) return none;
 	memcpy(&version, (const uint8_t*) data + 4, 4);
-	if (version < 1 || version > STATE_VERSION) return 0;
-	return stateSizeOf(p, version);
+	if (version < 1 || version > STATE_VERSION) return none;
+	struct SaveState wide = stateLayout(p, version, false), narrow = stateLayout(p, version, true);
+	if (size < narrow.pos) return none;
+	const uint8_t* gpu = (const uint8_t*) data + wide.gpuAt;
+	int64_t cycles;
+	memcpy(&cycles, (const uint8_t*) data + wide.cyclesAt, sizeof cycles);
+	if (size < wide.pos || (!gpuStateIs(gpu, size - wide.gpuAt, false, cycles) && gpuStateIs(gpu, size - wide.gpuAt, true, cycles))) return narrow;
+	return wide;
+}
+
+size_t psxStateSizeAt(struct Psx* p, const void* data, size_t size) {
+	return stateLayoutAt(p, data, size).pos;
 }
 
 bool psxSaveState(struct Psx* p, void* data, size_t size) {
 	if (size < psxStateSize(p)) return false;
-	struct SaveState s = { data, 0, false, 0 };
+	struct SaveState s = { .data = data };
 	psxState(p, &s);
 	return true;
 }
 
 bool psxLoadState(struct Psx* p, const void* data, size_t size) {
-	uint32_t version;
-	if (size != psxStateSizeAt(p, data, size)) return false;
-	memcpy(&version, (const uint8_t*) data + 4, 4);
-	struct SaveState s = { (uint8_t*) data, 0, true, version == STATE_VERSION ? 0 : version };
+	struct SaveState s = stateLayoutAt(p, data, size);
+	if (!s.pos || size != s.pos) return false;
+	s.data = (uint8_t*) data;
+	s.pos = 0;
+	s.load = true;
 	psxState(p, &s);
 	return true;
 }

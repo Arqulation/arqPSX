@@ -1444,6 +1444,7 @@ static void commandTransfer(struct Gpu* g, const uint32_t* cb, bool write) {
 	g->rwCurX = g->rwX;
 	g->rwCurY = g->rwY;
 	invalidateTexCache(g);
+	if (!write && g->glr) glrFinished(g->glr, (int32_t) g->rwX, (int32_t) g->rwY, (int32_t) g->rwW, (int32_t) g->rwH);
 	if (g->rwW && g->rwH) g->inCommand = write ? CMD_FBWRITE : CMD_FBREAD;
 }
 
@@ -2140,7 +2141,7 @@ void gpuSetGpuOnly(struct Psx* p, bool on) {
 // The GL renderer's side: a GPU of its own taking the same commands, its drawing going to GL. Its
 // VRAM only gets the CPU's writes, which go to GL whole. With a thread of its own, the commands go to
 // it through a ring (one writer, one reader), and calls to the renderer (glrX) run there too.
-enum { JOB_FRAME = 16, JOB_CALL, GL_JOBS = 4096 };
+enum { JOB_FRAME = 16, JOB_CALL, JOB_SHOWN, GL_JOBS = 4096 };
 
 struct GpuGl {
 	struct Gpu g;
@@ -2238,6 +2239,7 @@ static void glRunJob(struct GpuGl* gl, const struct GpuJob* j) {
 		glrPicture(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3], w[4], w[5]);
 		if (gl->host.frame) gl->host.frame(gl->host.user, glrDevice(g->glr), g->glr);
 		break;
+	case JOB_SHOWN: glrFinished(g->glr, (int32_t) w[0], (int32_t) w[1], (int32_t) w[2], (int32_t) w[3]); break;
 	case JOB_CALL: {
 		struct GlCall c;
 		memcpy(&c, w, sizeof c);
@@ -2435,16 +2437,34 @@ void gpuGlStop(struct Psx* p) {
 	p->gpuGl = NULL;
 }
 
+// The size of the picture shown, in pixels
+static void shownSize(const struct Psx* p, int32_t* width, int32_t* height) {
+	const struct Gpu* g = &p->gpu;
+	static const int32_t widths[4] = { 256, 320, 512, 640 };
+	*width = (g->displayMode & 0x40) ? 368 : widths[g->displayMode & 3];
+	*height = (int32_t) g->vEnd - (int32_t) g->vStart;
+	if (*height <= 0 || *height > (p->pal ? 288 : 240)) *height = p->pal ? 256 : 240;
+	*height <<= (g->displayMode & 0x24) == 0x24;
+}
+
+// The GPU renderer hears that the picture on show was finished, every frame, whether the frontend shows it
+// or not (run-ahead, frame skip), so what's drawn next never depends on that.
+static void glShown(struct Psx* p) {
+	const struct Gpu* g = &p->gpu;
+	if (g->displayOff) return;
+	int32_t width, height;
+	shownSize(p, &width, &height);
+	uint32_t w[4] = { g->displayX & 1023, g->displayY & g->rowMask, (uint32_t) width, (uint32_t) height };
+	glJob(p, JOB_SHOWN, w, 4, 0);
+}
+
 struct Glr* gpuGlFrame(struct Psx* p) {
 	struct GpuGl* gl = p->gpuGl;
 	if (!gl) return NULL;
 	const struct Gpu* g = &p->gpu;
-	static const int32_t widths[4] = { 256, 320, 512, 640 };
-	int32_t width = (g->displayMode & 0x40) ? 368 : widths[g->displayMode & 3];
-	int32_t height = (int32_t) g->vEnd - (int32_t) g->vStart;
-	if (height <= 0 || height > (p->pal ? 288 : 240)) height = p->pal ? 256 : 240;
+	int32_t width, height;
+	shownSize(p, &width, &height);
 	int interlace = (g->displayMode & 0x24) == 0x24;
-	height <<= interlace;
 	// The line and pixel offsets cut the picture's edges
 	int32_t top = p->cropLines[0] << interlace, cut = top + (p->cropLines[1] << interlace), left = p->cropDots[0], across = left + p->cropDots[1];
 	if (cut < height) height -= cut; else top = 0;
@@ -3498,6 +3518,7 @@ static void runLines(struct Psx* p, int64_t sys) {
 		}
 		if (g->scanline == g->vEnd && !g->inVblank) {
 			showField(p);  // (before the game hears of it and draws the next)
+			if (p->gpuGl) glShown(p);
 			g->inVblank = true;
 			g->curYOffset = 0;
 			g->fieldReadout = (g->displayMode & 0x24) == 0x24 ? !g->field : false;
@@ -3848,7 +3869,6 @@ static void glUploadAll(struct Glr* glr, void* arg) {
 
 #define GPU_STATE offsetof(struct Gpu, clut)
 #define GPU_STATE_SIZE (offsetof(struct Gpu, ditherLut) - GPU_STATE)
-_Static_assert((offsetof(struct Gpu, clut) & 7) == (sizeof(void*) & 7), "save states keep 1.3's padding");
 
 // Puts another GPU that draws for this one (with its own VRAM, drawn lines and renderer) into this one's
 // current state. gpuPartner copies the VRAM as well.
@@ -3962,6 +3982,67 @@ static __attribute__((cold)) void gpuLoaded(struct Psx* p) {
 	g->last = stateClamp(g->last, p->cycles - ((int64_t) 1 << 30), p->cycles);
 }
 
+// The GPU's saved fields, in a state laid out as a 64-bit build has them in memory, whatever this one is
+// (narrow: as a 32-bit one has them, which it saved until 1.4.1). The renderer's pointer is only its room.
+enum { GPU_POINTER = 0 };
+struct GpuField { uint32_t at, size, align; };
+#define FIELD(v) { offsetof(struct Gpu, v), sizeof(((struct Gpu*) 0)->v), sizeof(((struct Gpu*) 0)->v) == 8 ? 8 : 1 }
+#define WORDS(v) { offsetof(struct Gpu, v), sizeof(((struct Gpu*) 0)->v), 4 }
+static const struct GpuField gpuFields[] = {
+	WORDS(clut), WORDS(clutTag), WORDS(clutCount), WORDS(window), WORDS(texCache), WORDS(dmaControl), WORDS(clipX0), WORDS(clipY0),
+	WORDS(clipX1), WORDS(clipY1), WORDS(offX), WORDS(offY), FIELD(maskSet), FIELD(maskEval), FIELD(dither), FIELD(drawDisplayed),
+	FIELD(texDisable), FIELD(texDisableAllowChange), WORDS(tww), WORDS(twh), WORDS(twx), WORDS(twy), WORDS(texPageX), WORDS(texPageY),
+	WORDS(spriteFlip), WORDS(abr), WORDS(texMode), WORDS(fifo), WORDS(fifoRead), WORDS(fifoCount), WORDS(readBuffer),
+	WORDS(readBufferEx), FIELD(irq), WORDS(inCommand), WORDS(inCommandCode), WORDS(quad), WORDS(quadClut), WORDS(lineLast), WORDS(rwX),
+	WORDS(rwY), WORDS(rwW), WORDS(rwH), WORDS(rwCurX), WORDS(rwCurY), WORDS(displayX), WORDS(displayY), WORDS(hStart), WORDS(hEnd),
+	WORDS(vStart), WORDS(vEnd), WORDS(displayMode), FIELD(displayOff), FIELD(phaseChange), FIELD(inVblank), FIELD(field),
+	FIELD(fieldReadout), FIELD(skip), WORDS(curYOffset), WORDS(curLineY), FIELD(clockCounter), WORDS(clockRatio), FIELD(edgeAt),
+	FIELD(edgeClock), FIELD(lineCycles), FIELD(nextAt), WORDS(edgeLine), WORDS(edgeRatio), WORDS(lineCyclesMode), WORDS(linesPerField),
+	WORDS(scanline), WORDS(dotCounter), WORDS(lineCounter), WORDS(linePhase), WORDS(drawTime), FIELD(last), FIELD(frameDone),
+	FIELD(drawPixels), FIELD(roughTime), FIELD(drawParity), { GPU_POINTER, 0, 0 },
+};
+#undef FIELD
+#undef WORDS
+enum { GPU_FIELDS = sizeof gpuFields / sizeof *gpuFields };
+
+// Where the next field goes: the part starts 8-aligned in a 64-bit build, and 4 past that in a 32-bit one.
+static uint32_t gpuFieldAt(uint32_t pos, const struct GpuField* f, bool narrow) {
+	uint32_t const base = narrow ? 4 : 0, align = f->align ? f->align : narrow ? 4 : 8;
+	return ((pos + base + align - 1) & ~(align - 1)) - base;
+}
+
+static void gpuFieldsState(struct Gpu* g, struct SaveState* s) {
+	uint32_t pos = 0;
+	uint8_t* data = s->data ? s->data + s->pos : NULL;
+	for (int i = 0; i < GPU_FIELDS; i++) {
+		const struct GpuField* f = &gpuFields[i];
+		uint32_t const at = gpuFieldAt(pos, f, s->narrow), size = f->align ? f->size : s->narrow ? 4 : 8;
+		if (data && !s->load) {
+			memset(data + pos, 0, at - pos);
+			if (f->align) memcpy(data + at, (char*) g + f->at, size);
+			else memset(data + at, 0, size);
+		} else if (data && f->align) {
+			memcpy((char*) g + f->at, data + at, size);
+		}
+		pos = at + size;
+	}
+	s->pos += pos;
+}
+
+bool gpuStateIs(const uint8_t* data, size_t size, bool narrow, int64_t cycles) {
+	uint32_t pos = 0, lines = 0;
+	int64_t last = 0;
+	for (int i = 0; i < GPU_FIELDS; i++) {
+		const struct GpuField* f = &gpuFields[i];
+		pos = gpuFieldAt(pos, f, narrow);
+		if (pos + 8 > size) return false;
+		if (f->at == offsetof(struct Gpu, linesPerField)) memcpy(&lines, data + pos, 4);
+		if (f->at == offsetof(struct Gpu, last)) memcpy(&last, data + pos, 8);
+		pos += f->align ? f->size : narrow ? 4 : 8;
+	}
+	return lines >= 262 && lines <= 314 && last <= cycles && last > cycles - ((int64_t) 1 << 31);
+}
+
 // The GPU and VRAM. Loaded, the drawing thread's and the GL renderer's GPUs start again from them.
 void gpuState(struct Psx* p, struct SaveState* s) {
 	struct Gpu* g = &p->gpu;
@@ -3978,7 +4059,8 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 	bool drawPixels = g->drawPixels, roughTime = g->roughTime;
 	int8_t drawParity = g->drawParity;
 	struct Glr* glr = g->glr;
-	stateBytes(s, (char*) g + GPU_STATE, GPU_STATE_SIZE);
+	s->gpuAt = s->pos;
+	gpuFieldsState(g, s);
 	if (!s->load || !s->data) return;
 	g->vram = g->vramStore;
 	g->drawPixels = drawPixels;

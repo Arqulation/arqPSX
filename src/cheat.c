@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include "psx.h"
@@ -29,18 +30,27 @@ void cheatReset(void) {
 	cheatCount = 0;
 }
 
+// The value of the count hex digits from c on, past whatever separates them. c moves past them.
+static uint32_t hexDigits(const char** c, int count) {
+	char word[9];
+	int n = 0;
+	for (; n < count && **c; ++*c) {
+		if (isxdigit((unsigned char) **c)) word[n++] = **c;
+	}
+	word[n] = 0;
+	return (uint32_t) strtoul(word, NULL, 16);
+}
+
 bool cheatSet(unsigned index, bool enabled, const char* text) {
-	char hex[1024];
 	size_t n = 0;
 	for (const char* c = text; *c; c++) {
 		if (isxdigit((unsigned char) *c)) {
-			if (n == sizeof hex) return false;
-			hex[n++] = *c;
+			n++;
 		} else if (isalnum((unsigned char) *c) || *c == '?') {
 			return false;  // a value still to fill in
 		}
 	}
-	if (!n || n % 12) return false;
+	if (!n || n % 12 || n / 12 > INT_MAX) return false;
 	if (index >= cheatCount) {
 		struct Cheat* more = realloc(cheats, (index + 1) * sizeof *more);
 		if (!more) return false;
@@ -57,13 +67,8 @@ bool cheatSet(unsigned index, bool enabled, const char* text) {
 		return false;
 	}
 	for (int i = 0; i < c->count; i++) {
-		char word[9];
-		memcpy(word, hex + i * 12, 8);
-		word[8] = 0;
-		c->codes[i].address = (uint32_t) strtoul(word, NULL, 16);
-		memcpy(word, hex + i * 12 + 8, 4);
-		word[4] = 0;
-		c->codes[i].value = (uint16_t) strtoul(word, NULL, 16);
+		c->codes[i].address = hexDigits(&text, 8);
+		c->codes[i].value = (uint16_t) hexDigits(&text, 4);
 	}
 	c->enabled = enabled;
 	c->armed = false;

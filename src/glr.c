@@ -90,6 +90,7 @@ struct Glr {
 	bool tiler;
 	GfxTexture* depth;  // the PGXP depth buffer at scale, with the draw target's sample count (NULL: none)
 	int32_t depthClip[4];  // the drawing area its depth is for. A new area starts with no depth
+	bool depthDone;  // that area's picture was finished since (glrFinished): the next drawing there starts with no depth either
 	bool passOpen;
 	// Texture replacement: the folders, and the replacements made into textures (most recent first)
 	struct Texrep* texrep;
@@ -159,7 +160,11 @@ struct Glr* glrCreate(GfxDevice* device, int scale, int lines, char* error, size
 	                                                                       .constantBytes = sizeof(struct BlitConstants), .specs = 3,
 	                                                                       .name = "arqPSX's blit" })
 	                  : NULL;
-	r->fetchAll = glrFetch < 0 ? gfxCaps(device)->gl : glrFetch > 0;
+	// (Mesa's freedreno, whose names are FD and the GPU's number, reads old pixels at times when it draws in
+	// tiles, whatever it's told to wait for: seen on an Adreno 650, a few hundred pixels another way each run.
+	// An Adreno 613 doesn't, and loses about 1% of its speed at most)
+	const struct GfxCaps* caps = gfxCaps(device);
+	r->fetchAll = glrFetch < 0 ? caps->gl && strncmp(caps->renderer, "FD", 2) != 0 : glrFetch > 0;
 	if (r->blit && gfxCaps(device)->framebufferFetch) {
 		r->fetch = gfxCreateProgram(device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert), .fragment = GFX_CODE(fetch_draw_frag),
 		                                                              .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_TARGET }, .specs = 4,
@@ -650,9 +655,11 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 			fprintf(glrLogFile, "\n");
 		}
 	}
-	if (r->depth && memcmp(clip, r->depthClip, sizeof r->depthClip)) {
-		// A new drawing area (the next frame's, mostly): nothing in it is near yet
+	if (r->depth && (r->depthDone || memcmp(clip, r->depthClip, sizeof r->depthClip))) {
+		// A new drawing area (the next frame's, mostly), or the same one after its picture was finished:
+		// nothing in it is near yet
 		flush(r);
+		r->depthDone = false;
 		memcpy(r->depthClip, clip, sizeof r->depthClip);
 		depthCleared(r, clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
 	}
@@ -966,6 +973,15 @@ static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t
 	for (int i = n; i-- > 0;) gfxClearRect(r->device, -1, p[i][0] * s, p[i][1] * s, p[i][2] * s, p[i][3] * s, (const float[4]) { 1, 0, 0, 0 });
 }
 
+void glrFinished(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
+	if (!r->depth) return;
+	int32_t const* c = r->depthClip;
+	int32_t p[4][4];
+	for (int i = pieces(r, x, y, w, h, p); i-- > 0;) {
+		if (p[i][0] < c[2] && p[i][0] + p[i][2] > c[0] && p[i][1] < c[3] && p[i][1] + p[i][3] > c[1]) r->depthDone = true;
+	}
+}
+
 void glrFill(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, int skip) {
 	FRAME_STARTS(r);
 	if (glrLogFile) fprintf(glrLogFile, "fill %d,%d %dx%d %06x skip %d\n", x, y, w, h, color, skip);
@@ -1035,6 +1051,7 @@ void glrCopy(struct Glr* r, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int3
 		}
 	}
 	depthCleared(r, dx, dy, w, h);
+	glrFinished(r, sx, sy, w, h);
 }
 
 // Puts a rectangle of the CPU's words into the staging rows, in VRAM's colors.
@@ -1106,6 +1123,7 @@ static void surfaces(struct Glr* r) {
 	if (depth && !r->depth) {
 		r->depth = gfxCreateTexture(r->device, &(struct GfxTextureInfo) { w, h, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, samples });
 		memset(r->depthClip, 0, sizeof r->depthClip);
+		r->depthDone = false;
 	}
 	if (again && r->msaa && !r->transient) {
 		memset(r->unresolved, 0, sizeof r->unresolved);
