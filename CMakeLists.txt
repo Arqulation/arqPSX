@@ -229,6 +229,12 @@ foreach(state_case cpu-load-register cdrom-sector-pipe cdrom-command mdec-quant-
 	add_test(NAME state-check-${state_case} COMMAND state-check-test ${state_case})
 endforeach()
 
+# A state loaded in a machine just started shows the picture that was there from its first frame, interlaced too
+add_executable(state-picture-test EXCLUDE_FROM_ALL tests/state-picture.c)
+target_link_libraries(state-picture-test PRIVATE arq_psx)
+set_target_properties(state-picture-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+add_test(NAME state-picture COMMAND state-picture-test)
+
 # The recompiler against the interpreter on random programs (not on a host without a recompiler)
 if(NOT JIT_SOURCE STREQUAL src/jit/nojit.c)
 	add_executable(jit-diff-test EXCLUDE_FROM_ALL tests/jit-diff.c)

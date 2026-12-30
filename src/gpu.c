@@ -3414,6 +3414,33 @@ static void outputLine(struct Psx* p) {
 	g->frameH = count << interlace;
 }
 
+// After a state's loaded: a field drawn has every other line, and leaves the other field's as the last picture
+// had them. That picture isn't in a state, and a game just started has none, so both fields are read from VRAM.
+// (Not where frames run again from states, whose last picture is the right one.)
+static __attribute__((cold)) void showBothFields(struct Psx* p) {
+	struct Gpu* g = &p->gpu;
+	if (!(g->displayMode & 0x20) || (p->mode == MODE_FAST && !(g->displayMode & 4)) || g->progressive || p->replayed) return;
+	uint32_t const scanline = g->scanline, curLineY = g->curLineY;
+	bool const field = g->field, inVblank = g->inVblank, skip = g->skip;
+	bool const apart = (g->displayMode & 0x24) == 0x24;  // the fields' lines are each other's neighbors in VRAM
+	uint32_t const first = p->pal ? 20 : 16, end = first + (p->pal ? 288 : 240);
+	g->skip = false;
+	for (int f = 0; f < 2; f++) {
+		g->field = f;
+		for (g->scanline = first; g->scanline < end; g->scanline++) {
+			g->inVblank = g->scanline < g->vStart || g->scanline >= g->vEnd;
+			uint32_t const down = g->inVblank ? 0 : g->scanline - g->vStart;
+			g->curLineY = (g->displayY + (apart ? down * 2 + (uint32_t) f : down)) & g->rowMask;
+			outputLine(p);
+		}
+	}
+	g->scanline = scanline;
+	g->curLineY = curLineY;
+	g->field = field;
+	g->inVblank = inVblank;
+	g->skip = skip;
+}
+
 // Whether a timer's IRQ depends on each line's edges (timer 0 or 1 clocked or gated by them).
 static bool linesWatched(struct Psx* p) {
 	for (int i = 0; i < 2; i++) {
@@ -4081,4 +4108,5 @@ void gpuState(struct Psx* p, struct SaveState* s) {
 		gl->uploading = false;
 		gl->reload = true;
 	}
+	showBothFields(p);
 }
