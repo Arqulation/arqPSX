@@ -221,7 +221,11 @@ void cpuReset(struct Psx* p) {
 	for (int i = 0; i < 1024; i++) {
 		c->icache[i].tag = 2;
 	}
-	memset(p->decodedAt, 0, sizeof p->decodedAt);
+	for (int i = 0; i < 256; i++) {
+		p->lines[i] = &p->decoded[0][i];
+		p->lines[i]->at = 0;
+	}
+	for (int i = 0; i < 64; i++) p->uncached[i].at = 0;
 	memset(p->decodedGen, 0, sizeof p->decodedGen);
 	p->decodedChanges = 0;
 	for (int i = 0; i < 24; i++) {

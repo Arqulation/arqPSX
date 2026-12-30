@@ -4,8 +4,9 @@
 // The instructions of cpu-loop.h's loop, included by it once for each way (WAY; L names its labels). Each is
 // executeInstr's: its operands, its cycle, the load in flight, its result.
 
-// The instruction goes to cpuStep instead
+// The instruction goes to executeInstr instead, or with its fetch to cpuStep
 #define SLOW do { if (WAY == LOADED_WAY) goto slow; goto slowNone; } while (0)
+#define STEP do { if (WAY == LOADED_WAY) goto step; goto stepNone; } while (0)
 
 // Its cycle, or one that a load hides, then the loads whose hiding it ends
 #define CYCLE do { \
@@ -91,18 +92,49 @@ L(Slow):
 	SLOW;
 L(Line): {
 	// The end of a line: the next one's first instruction, when it's there
-	uint32_t const pc = op->pc, line = pc >> 4 & 255;
-	if (__builtin_expect(p->decodedAt[line] != pc + 1, 0)) SLOW;
-	struct Decoded* first = p->decoded[line];
-	if (slot == op) {
-		// (a jump in it, or a jump to it, as JUMP looks for within a line)
-		if (isJump(first->kind) || next == first) SLOW;
-		slot = first;
+	uint32_t const pc = op->pc;
+	struct DecodedLine* const line = p->lines[pc >> 4 & 255];
+	if (__builtin_expect(line->at == pc + 1, 1)) {
+		struct Decoded* first = line->op;
+		if (slot == op) {
+			// (a jump in it, or a jump to it, as JUMP looks for within a line)
+			if (isJump(first->kind) || next == first) STEP;
+			slot = first;
+		}
+		if (next == op + 1) next = first + 1;
+		op = first;
+		GO(WAY);
 	}
-	if (next == op + 1) next = first + 1;
-	op = first;
-	GO(WAY);
 }
+// (not there: on into the miss)
+L(Miss): {
+	// The line filled, then the instruction where it is in it, and the one after, whose line may have gone
+	uint32_t const pc = op->pc, after = next->pc;
+	int cost;
+	struct DecodedLine* const line = fillLine(p, pc, &cost, ways);
+	if (!line) STEP;
+	if (cost) {
+		cycles += cost;
+		hidden &= ~(1u << which);
+		which = 0;
+	}
+	struct Decoded* const found = &line->op[pc >> 2 & 3];
+	bool const delay = slot == op;
+	struct Decoded* then = found + 1;
+	if (next != op + 1) FIND(then, after);
+	slot = delay ? found : NULL;
+	op = found;
+	next = then;
+	if (delay && (isJump(op->kind) || next == op)) STEP;
+	if (WAY == LOADED_WAY) GO(LOADED_WAY);
+	GO(HIDING_WAY);
+}
+L(Uncached):
+	// The word from memory each time, which ends a load's hiding too
+	cycles += 4;
+	hidden &= ~(1u << which);
+	which = 0;
+	goto *(&&cleanSlow + ways[op->kind][WAY == LOADED_WAY ? LOADED_WAY : HIDING_WAY]);
 L(Nop):
 	CYCLE;
 	COMMIT;
@@ -416,4 +448,5 @@ L(Swc2): {
 #undef COMMIT
 #undef COMMIT_TO
 #undef CYCLE
+#undef STEP
 #undef SLOW

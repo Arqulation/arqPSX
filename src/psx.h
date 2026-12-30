@@ -50,6 +50,13 @@ struct Decoded {
 	uint8_t rs, rt, rd, kind;
 };
 
+// A line of them: its address plus 1 (0: none) and its words.
+struct DecodedLine {
+	uint32_t at, words[4];
+	struct Decoded op[6];
+};
+enum { DECODED_WAYS = 32 };  // lines kept for each place in the cache
+
 struct Dma {
 	uint32_t madr[7], bcr[7], chcr[7];
 	uint32_t dpcr, dicr;
@@ -338,10 +345,12 @@ struct Psx {
 	uint8_t* rom;
 	uint32_t romSize;
 	uint8_t boardRom[BOARD_ROM_SIZE] __attribute__((aligned(4096)));
-	// The instruction cache decoded, for the loop without the recompiler (cpu-loop.h): each line's address
-	// plus 1 (0: none), cpu.icacheGen when it was decoded, and cpu.icacheChanges when all were looked at
-	struct Decoded decoded[256][6];
-	uint32_t decodedAt[256], decodedGen[256], decodedChanges;
+	// The instruction cache decoded, for the loop without the recompiler (cpu-loop.h): each line as it is now,
+	// among those kept from before; cpu.icacheGen when it was looked at, and cpu.icacheChanges when all were
+	struct DecodedLine* lines[256];
+	struct DecodedLine decoded[DECODED_WAYS][256];
+	struct DecodedLine uncached[64];  // and of code run from a ROM uncached
+	uint32_t decodedGen[256], decodedChanges;
 };
 
 // A save state being written (load false) or read: the parts each copy their state through stateBytes,

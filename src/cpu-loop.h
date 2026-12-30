@@ -9,12 +9,13 @@
 // Most of cpuStep's work is the load in flight and the cycles it hides, so each instruction is there three
 // times (cpu-loop-ops.h): CLEAN, with no load in flight and nothing hidden: a cycle and its result; LOADED,
 // right after a load; and HIDING, after that until the hidden cycles run out. What none of them does (devices,
-// exceptions, coprocessor 0, a line that isn't in the cache) is left to cpuStep, before anything has changed.
+// exceptions, coprocessor 0) is left to executeInstr, before anything has changed.
 
 enum { CLEAN_WAY, LOADED_WAY, HIDING_WAY };
 
 #define KINDS(X) \
-	X(Slow) X(Line) X(Nop) X(Sll) X(Srl) X(Sra) X(Sllv) X(Srlv) X(Srav) X(Addu) X(Subu) X(And) X(Or) X(Xor) X(Nor) \
+	X(Slow) X(Miss) X(Uncached) X(Line) X(Nop) X(Sll) X(Srl) X(Sra) X(Sllv) X(Srlv) X(Srav) \
+	X(Addu) X(Subu) X(And) X(Or) X(Xor) X(Nor) \
 	X(Slt) X(Sltu) X(Add) X(Sub) X(Addiu) X(Addi) X(Slti) X(Sltiu) X(Andi) X(Ori) X(Xori) X(Lui) \
 	X(Mfhi) X(Mflo) X(Mthi) X(Mtlo) X(Mult) X(Multu) X(Div) X(Divu) \
 	X(J) X(Jal) X(Jr) X(Jalr) X(Beq) X(Bne) X(Blez) X(Bgtz) X(Bltz) X(Bgez) \
@@ -91,24 +92,27 @@ static inline bool isJump(int kind) {
 	return kind >= K_J && kind <= K_Bgez;
 }
 
-// Line number line of the instruction cache, as it is now.
-static void decodeLine(struct Psx* p, int line, const int32_t (*ways)[3]) {
-	struct Cpu* c = &p->cpu;
-	uint32_t const at = c->icache[line * 4].tag & ~0xFu, physical = at & 0x1FFFFFFF;
-	struct Decoded* d = p->decoded[line];
-	// (a tag can be made up with the caches isolated: only where programs run from, others being cpuStep's)
-	bool const code = psxCode(p, physical) != NULL;
-	p->decodedAt[line] = code ? at + 1 : 0;
-	p->decodedGen[line] = c->icacheGen[line];
-	if (!code) return;
+// Where the line at address is kept: its page and which of its words are there say which way (one entered in the
+// middle isn't all there, and is kept beside the whole one).
+static inline struct DecodedLine* keptLine(struct Psx* p, uint32_t address, uint32_t there) {
+	return &p->decoded[((address >> 12) ^ (there ^ 15)) % DECODED_WAYS][address >> 4 & 255];
+}
+
+// The words of the line at address at, those of them that are there (~0: a line with no code).
+static void decodeWords(struct DecodedLine* l, uint32_t at, uint32_t there, const uint32_t* words, bool uncached,
+                        const int32_t (*ways)[3]) {
+	l->at = at + 1;
+	memcpy(l->words, words, sizeof l->words);
+	if (!l->at) return;
+	struct Decoded* d = l->op;
 	bool jumped = false;
 	for (uint32_t i = 0; i < 6; i++, d++) {
 		uint32_t used = 0, pc = at + i * 4;
 		int kind = K_Line;
 		if (i < 4) {
-			uint32_t const instr = c->icache[line * 4 + i].data;
-			// (cpuStep looks for the BIOS's shell at 0x80030000)
-			kind = c->icache[line * 4 + i].tag == pc && pc != 0x80030000 ? decodeKind(instr, &used) : K_Slow;
+			uint32_t const instr = words[i];
+			// (cpuStep looks for the BIOS's shell at 0x80030000, as it does for a line that can't be filled)
+			kind = (there >> i & 1) && pc != 0x80030000 ? decodeKind(instr, &used) : K_Miss;
 			bool const jump = isJump(kind);
 			if (jump && jumped) kind = K_Slow;
 			jumped = jump;
@@ -130,8 +134,25 @@ static void decodeLine(struct Psx* p, int line, const int32_t (*ways)[3]) {
 		d->pc = pc;
 		d->keeps = ~used;
 		d->kind = (uint8_t) kind;
-		memcpy(d->way, ways[kind], sizeof d->way);
+		memcpy(d->way, ways[uncached && i < 4 ? K_Uncached : kind], sizeof d->way);
 	}
+}
+
+// Line number line of the instruction cache, as it is now: decoded, unless it's kept from before.
+static void decodeLine(struct Psx* p, int line, const int32_t (*ways)[3]) {
+	struct Cpu* c = &p->cpu;
+	uint32_t const at = c->icache[line * 4].tag & ~0xFu, physical = at & 0x1FFFFFFF;
+	uint32_t there = 0, words[4];
+	for (uint32_t i = 0; i < 4; i++) {
+		there |= (uint32_t) (c->icache[line * 4 + i].tag == at + i * 4) << i;
+		words[i] = c->icache[line * 4 + i].data;
+	}
+	struct DecodedLine* l = keptLine(p, at, there);
+	p->lines[line] = l;
+	p->decodedGen[line] = c->icacheGen[line];
+	if (l->at == at + 1 && !memcmp(l->words, words, sizeof words)) return;
+	// (a tag can be made up with the caches isolated: only where programs run from, others being cpuStep's)
+	decodeWords(l, psxCode(p, physical) ? at : ~0u, there, words, false, ways);
 }
 
 // The lines that have changed since.
@@ -154,6 +175,51 @@ static __attribute__((noinline)) void decodeChanged(struct Psx* p, const int32_t
 	for (int i = 0; i < 256; i++) {
 		if (p->decodedGen[i] != c->icacheGen[i]) decodeLine(p, i, ways);
 	}
+}
+
+// The line with pc in it after fetch's miss there, but for the load whose hiding that ends: cost is the cycles it
+// took to fill (0 when it was there, only not decoded). NULL, with nothing done, when it's cpuStep's to run.
+static __attribute__((noinline)) struct DecodedLine* fillLine(struct Psx* p, uint32_t pc, int* cost,
+                                                              const int32_t (*ways)[3]) {
+	struct Cpu* c = &p->cpu;
+	int const line = pc >> 4 & 255, first = pc >> 2 & 3;
+	uint32_t const at = pc & ~0xFu, physical = pc & 0x1FFFFFFF;
+	*cost = 0;
+	if ((pc & 3) || pc == 0x80030000) return NULL;
+	if (c->icache[line * 4 + first].tag == pc) {
+		decodeLine(p, line, ways);
+		return p->lines[line]->at ? p->lines[line] : NULL;
+	}
+	const uint8_t* memory = psxCode(p, physical);
+	if (!memory) return NULL;
+	uint32_t words[4];
+	memcpy(words, memory - first * 4, sizeof words);
+	if (pc >= 0xA0000000 || !(c->biu & 0x800)) {
+		// Uncached: the BIOS's in its ROM, mostly (RAM could change under it)
+		if (physical < 0x800000) return NULL;
+		struct DecodedLine* const l = &p->uncached[pc >> 4 & 63];
+		if (l->at != at + 1 || memcmp(l->words, words, sizeof words)) decodeWords(l, at, 15, words, true, ways);
+		return l;
+	}
+	*cost = 3 + 4 - first;
+	for (int i = 0; i < 4; i++) {
+		c->icache[line * 4 + i].tag = at | (uint32_t) i << 2 | (i < first ? 2 : 0);
+		if (i >= first) c->icache[line * 4 + i].data = words[i];
+	}
+	c->icacheGen[line]++;
+	c->icacheChanges++;
+	p->decodedChanges++;
+	// (mostly it's been here before)
+	struct DecodedLine* const kept = keptLine(p, at, 15u >> first << first);
+	uint32_t other = kept->at ^ (at + 1);
+	for (int i = first; i < 4; i++) other |= kept->words[i] ^ words[i];
+	if (__builtin_expect(other, 0)) {
+		decodeLine(p, line, ways);
+	} else {
+		p->lines[line] = kept;
+		p->decodedGen[line] = c->icacheGen[line];
+	}
+	return p->lines[line];
 }
 
 // Where a pointer into RAM or the scratchpad goes, or NULL for anywhere else.
@@ -198,8 +264,8 @@ static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until) {
 	struct Cpu* const c = &p->cpu;
 	// A place that isn't decoded, for a jump to go to, and the instruction after it
 	struct Decoded away[2] = { 0 };
-	memcpy(away[0].way, ways[K_Slow], sizeof away[0].way);
-	memcpy(away[1].way, ways[K_Slow], sizeof away[1].way);
+	memcpy(away[0].way, ways[K_Miss], sizeof away[0].way);
+	memcpy(away[1].way, ways[K_Miss], sizeof away[1].way);
 	// The instruction being run, the one after it, and the last delay slot
 	struct Decoded *op, *next, *slot;
 	// (hidden: the registers with cycles in absorb, whatever it says of the others; which: absorbWhich)
@@ -219,9 +285,10 @@ again:
 	if (p->decodedChanges != c->icacheChanges) decodeChanged(p, ways);
 
 #define FIND(result, address) do { \
-		uint32_t const to = (address), line = to >> 4 & 255; \
-		if (__builtin_expect(p->decodedAt[line] == (to & ~0xCu) + 1, 1)) { \
-			result = &p->decoded[line][to >> 2 & 3]; \
+		uint32_t const to = (address); \
+		struct DecodedLine* const line = p->lines[to >> 4 & 255]; \
+		if (__builtin_expect(line->at == (to & ~0xCu) + 1, 1)) { \
+			result = &line->op[to >> 2 & 3]; \
 		} else { \
 			away[0].pc = to; \
 			away[1].pc = to + 4; \
@@ -230,10 +297,6 @@ again:
 	} while (0)
 
 	FIND(op, c->pc);
-	if (op == away) {
-		cpuStep(p);
-		goto again;
-	}
 	slot = NULL;
 	next = op + 1;
 	hidden = hiddenBits(c);
@@ -246,27 +309,35 @@ again:
 leaveNone:
 	loadReg = NO_LOAD;
 leave:
-	c->pc = op->pc;
-	c->next = next->pc;
+#define STATE_BACK do { \
+		c->pc = op->pc; \
+		c->next = next->pc; \
+		c->absorbWhich = (uint8_t) which; \
+		c->ldReg = loadReg; \
+		c->ldValue = loadValue; \
+		hiddenStore(c, hidden); \
+		p->cycles = cycles; \
+	} while (0)
+	STATE_BACK;
 	c->branched = slot == op;
-	c->absorbWhich = (uint8_t) which;
-	c->ldReg = loadReg;
-	c->ldValue = loadValue;
-	hiddenStore(c, hidden);
-	p->cycles = cycles;
+	goto again;
+	// Everything cpuStep does for op, from the fetch on, or from after it
+stepNone:
+	loadReg = NO_LOAD;
+step:
+	STATE_BACK;
+	c->branched = slot == op;
+	cpuStep(p);
 	goto again;
 slowNone:
 	loadReg = NO_LOAD;
 slow:
-	c->pc = op->pc;
-	c->next = next->pc;
-	c->branched = slot == op;
-	c->absorbWhich = (uint8_t) which;
-	c->ldReg = loadReg;
-	c->ldValue = loadValue;
-	hiddenStore(c, hidden);
-	p->cycles = cycles;
-	cpuStep(p);
+	STATE_BACK;
+	c->inDelay = slot == op;
+	c->branched = false;
+	if (c->absorb[which]) c->absorb[which]--;
+	else p->cycles++;
+	executeInstr(p, op->pc, op->instr);
 	goto again;
 
 #define WAY CLEAN_WAY
@@ -285,5 +356,6 @@ slow:
 #undef L
 #undef WAY
 #undef FIND
+#undef STATE_BACK
 }
 #undef KINDS
