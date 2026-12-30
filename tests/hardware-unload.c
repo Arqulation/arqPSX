@@ -119,12 +119,22 @@ static size_t audio(const int16_t* data, size_t frames) { return frames; }
 static void poll(void) {}
 static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id) { return 0; }
 
+// Not Mesa's own, "name:queue": it starts its shader compilers as it needs them, in any cycle, and keeps them.
 static unsigned threads(void) {
 	DIR* dir = opendir("/proc/self/task");
 	CHECK(dir, "open the process's thread list");
 	unsigned count = 0;
 	struct dirent* entry;
-	while ((entry = readdir(dir))) if (entry->d_name[0] != '.') count++;
+	while ((entry = readdir(dir))) {
+		if (entry->d_name[0] == '.') continue;
+		char path[300], name[32] = "";
+		snprintf(path, sizeof path, "/proc/self/task/%s/comm", entry->d_name);
+		FILE* file = fopen(path, "r");
+		if (!file) continue;  // (it has just ended)
+		if (!fgets(name, sizeof name, file)) name[0] = 0;
+		fclose(file);
+		if (!strchr(name, ':')) count++;
+	}
 	closedir(dir);
 	return count;
 }
