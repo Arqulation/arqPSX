@@ -191,7 +191,7 @@ static int genWait(uint32_t* w, int i, int n) {
 		else if (what < 9) w[i++] = itype(0x09, FEW, FEW, (uint32_t[]) { 0xFFFF, 0xFFFF, 1, 4, 0xFFFD, 0x8000 }[below(6)]);
 		else if (what < 11) w[i++] = itype(0x2B, bases[below(5)], FEW, below(4) * 4);
 		else if (what < 13) w[i++] = rtype((int[]) { 0x21, 0x23, 0x25, 0x24, 0x2A, 0x2B, 0x27, 0x00 }[below(8)], FEW, below(3) ? FEW : 0, FEW, 0);
-		else if (what < 15) w[i++] = itype((int[]) { 0x0A, 0x0B, 0x0C, 0x0D }[below(4)], FEW, FEW, below(3) ? below(400) : below(2) ? 0xFFFF << below(9) : immediate());
+		else if (what < 15) w[i++] = itype((int[]) { 0x0A, 0x0B, 0x0C, 0x0D }[below(4)], FEW, FEW, below(3) ? below(400) : below(2) ? 0xFFFFu << below(9) : immediate());
 		else if (what < 17 && left > 1) w[i++] = itype((int[]) { 0x04, 0x05, 0x06, 0x07 }[below(4)], FEW, FEW, (uint32_t) left + (below(2) ? 1 : 0));
 		else if (what == 17) w[i++] = itype(0x0F, 0, FEW, below(3) ? 0 : rnd());
 		else w[i++] = 0;
