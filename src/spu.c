@@ -2303,7 +2303,10 @@ void spuWrite(struct Psx* p, uint32_t address, uint16_t value) {
  // The Fast and Balanced modes make samples 32 at a time while the IRQ is off: arming it, they're
  // made up to now first, and then one by one
  bool arming = p->mode != MODE_EXACT && !spuLagged() && (address & 0x3FF) == 0x1AA && (value & 0x40) && !spuIrqArmed();
- if(arming)
+ // Voices keyed on, then off, within those 32 samples would have both at the same one, where the off is
+ // lost and they sound on: the samples due are made before either
+ bool keying = p->mode != MODE_EXACT && (address & 0x3FF) >= 0x188 && (address & 0x3FF) <= 0x18E;
+ if(arming || keying)
   cdromRun(p);
  if(spuThreaded() && !arming)
  {
