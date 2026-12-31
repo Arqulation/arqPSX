@@ -2283,7 +2283,7 @@ void spuReset(struct Psx* p) {
  P = p;
  irqLevel = false;
  atomic_store(&irqDue, 0);
- atomic_store(&irqCapture, false);
+ atomic_store(&irqCapture, true);  // (IRQAddr is 0)
  memset(SPURAM, 0, sizeof SPURAM);
  IntermediateBufferPos = 0;
  SPU_Power();
