@@ -13,4 +13,4 @@ jobs:
     uses: Arqulation/Arqulators/.github/workflows/check.yml@main
     with:
       compiler: clang
-      tests: all bios-options-test controller-options-test gpu-progressive-test gpu-threads-test state-layout-test cheat-code-test hardware-unload-test jit-handlers-test openbios-card-test cd-speed-test delay-slot-exception-test state-check-test state-picture-test loop-diff-test jit-diff-test arcade-sets-test
+      tests: all bios-options-test controller-options-test gpu-progressive-test gpu-threads-test spu-timing-test state-layout-test cheat-code-test hardware-unload-test jit-handlers-test openbios-card-test cd-speed-test delay-slot-exception-test state-check-test state-picture-test loop-diff-test jit-diff-test arcade-sets-test
