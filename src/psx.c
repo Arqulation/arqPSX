@@ -205,7 +205,11 @@ void psxEvents(struct Psx* p) {
 	spuRun(p);
 }
 
+static void forgetLoops(struct Psx* p);
+
 void psxRunFrame(struct Psx* p) {
+	// (every frame, as each does while frames are run again from states: run-ahead then changes nothing)
+	if (p->mode != MODE_EXACT) forgetLoops(p);
 	if (p->board && boardExpired(p)) reset(p, p->sys10);  // (System 10's games leave word there for after it)
 	cheatApply(p);
 	jitClaimFaults(p);
@@ -306,9 +310,9 @@ static void ramState(struct Psx* p, struct SaveState* s) {
 }
 
 // What the Fast and Balanced modes' waiting-loop skips have seen (gpuPollSkip's reads, the recompiler's
-// loops) isn't in a state, so a state loaded forgets it. While frames are run again from states
-// (run-ahead, rewind, netplay's rollbacks), so does a state saved: a run from the state then goes on as
-// the one that saved it does, however that one went on before. (Otherwise saving changes nothing.)
+// loops) isn't in a state, so a state loaded forgets it, and so does each frame as it begins: a run from a
+// state then goes on as the one that saved it does, however that one went on before (run-ahead, rewind,
+// netplay's rollbacks).
 static void forgetLoops(struct Psx* p) {
 	memset(p->poll, 0, sizeof p->poll);
 	for (int w = 0; w < 2; w++) {

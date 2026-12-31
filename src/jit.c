@@ -214,10 +214,9 @@ static bool idleAddress(const struct Psx* p, uint32_t a) {
 // count no closer than 8 steps to 0 go by at once, the count with them.
 void jitLoop(struct Psx* p, struct Block* b) {
 	struct Jit* j = p->jit;
-	// (by the block's address while frames are run again from states: its index hangs on the order
-	// blocks were compiled in, which differs between the runs)
-	bool replayed = p->replayed;
-	struct LoopSeen* s = &j->loops[(replayed ? b->pc >> 2 : (uint32_t) (b - j->blocks)) & 15];
+	// (by the block's address: its index hangs on the order blocks were compiled in, which differs when
+	// frames are run again from states)
+	struct LoopSeen* s = &j->loops[b->pc >> 2 & 15];
 	uint32_t regs[36], stack[32];
 	memcpy(regs, p->cpu.r, 34 * 4);
 	regs[34] = p->cpu.ldReg;
@@ -227,7 +226,7 @@ void jitLoop(struct Psx* p, struct Block* b) {
 	if ((sp >> 29 == 0 || sp >> 29 == 4 || sp >> 29 == 5) && phys < 0x800000 && !(sp & 3)) frame = p->ram + (phys & p->ramMask);
 	if (frame && (phys & p->ramMask) + sizeof stack > p->ramMask + 1) frame = NULL;
 	if (frame) memcpy(stack, frame, sizeof stack);
-	bool same = frame && (replayed ? s->pc == b->pc : s->block == b) && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
+	bool same = frame && s->pc == b->pc && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
 	if (same && s->events == p->eventCount) {
 		int64_t to = p->nextEvent - 1, stretch = p->cycles - s->at;
 		if (s->io != p->ioReads && p->gpu.edgeAt < to) to = p->gpu.edgeAt;
