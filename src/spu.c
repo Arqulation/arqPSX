@@ -318,18 +318,18 @@ static void Sweep_WriteControl(SPU_Sweep* self, uint16_t value);
 static int16_t Sweep_ReadVolume(SPU_Sweep* self);
 static void Sweep_Clock(SPU_Sweep* self);
 static void Sweep_WriteVolume(SPU_Sweep* self, int16_t value);
-static int16_t RD_RVB2(uint16_t raw_offs, int32_t extra_offs);
-static void WR_RVB(uint16_t raw_offs, int16_t sample);
+static int16_t RD_RVB2(uint16_t raw_offs, int32_t extra_offs, bool irq);
+static void WR_RVB(uint16_t raw_offs, int16_t sample, bool irq);
 static void RunDecoder(SPU_Voice *voice);
 static void CacheEnvelope(SPU_Voice *voice);
 static void ResetEnvelope(SPU_Voice *voice);
 static void ReleaseEnvelope(SPU_Voice *voice);
 static void RunEnvelope(SPU_Voice *voice);
 static void CheckIRQAddr(uint32_t addr);
-static void WriteSPURAM(uint32_t addr, uint16_t value);
-static uint16_t ReadSPURAM(uint32_t addr);
+static void WriteSPURAM(uint32_t addr, uint16_t value, bool irq);
+static uint16_t ReadSPURAM(uint32_t addr, bool irq);
 static uint32_t Get_Reverb_Offset(uint32_t in_offset);
-static void RunReverb(const int32_t* in, int32_t* out);
+static void RunReverb(const int32_t* in, int32_t* out, bool irq);
 static void RunNoise(void);
 static const int16_t FIR_Table[256][4] =
 {
@@ -683,44 +683,47 @@ void SPU_Power(void)
  IRQAsserted = false;
 }
 
-static INLINE void CalcVCDelta(const uint8_t zs, uint8_t speed, bool log_mode, bool dec_mode, bool inv_increment, int16_t Current, int *increment, int *divinco)
+static INLINE int CalcVCDivider(const uint8_t zs, uint8_t speed, bool log_mode, bool dec_mode, int16_t Current)
 {
-  (*increment) = (7 - (speed & 0x3));
+	int divinco = 32768;
 
-  if(inv_increment)
-   (*increment) = ~(*increment);
+	if(speed >= 0x30)
+		divinco >>= (speed - 0x2C) >> 2;
 
-  (*divinco) = 32768;
+	// Log increment mode
+	if(log_mode && !dec_mode && (Current & 0x7FFF) >= 0x6000 && speed >= 0x28)
+		divinco >>= (speed >= 0x2C) ? 2 : 1;
 
-  if(speed < 0x2C)
-   (*increment) = (unsigned)(*increment) << ((0x2F - speed) >> 2);
+	if(divinco == 0 && speed < zs) //0x7F)
+		divinco = 1;
 
-  if(speed >= 0x30)
-   (*divinco) >>= (speed - 0x2C) >> 2;
+	return divinco;
+}
 
-  if(log_mode)
-  {
-   if(dec_mode)	// Log decrement mode
-    (*increment) = (Current * (*increment)) >> 15;
-   else			// Log (*increment) mode
-   {
-    if((Current & 0x7FFF) >= 0x6000)
-    {
-     if(speed < 0x28)
-      (*increment) >>= 2;
-     else if(speed >= 0x2C)
-      (*divinco) >>= 2;
-     else	// 0x28 ... 0x2B
-     {
-      (*increment) >>= 1;
-      (*divinco) >>= 1;
-     }
-    }
-   }
-  } // end if(log_mode)
+static INLINE int CalcVCIncrement(uint8_t speed, bool log_mode, bool dec_mode, bool inv_increment, int16_t Current)
+{
+	int increment = (7 - (speed & 0x3));
 
-  if((*divinco) == 0 && speed < zs) //0x7F)
-   (*divinco) = 1;
+	if(inv_increment)
+		increment = ~increment;
+
+	if(speed < 0x2C)
+		increment = (unsigned)increment << ((0x2F - speed) >> 2);
+
+	if(log_mode)
+	{
+		if(dec_mode)	// Log decrement mode
+			increment = (Current * increment) >> 15;
+		else if((Current & 0x7FFF) >= 0x6000)	// Log increment mode
+		{
+			if(speed < 0x28)
+				increment >>= 2;
+			else if(speed < 0x2C)
+				increment >>= 1;
+		}
+	}
+
+	return increment;
 }
 
 
@@ -757,11 +760,7 @@ static void Sweep_Clock(SPU_Sweep* self)
   const bool inv_increment = (dec_mode ^ inv_mode) | (dec_mode & log_mode);
   const uint16_t vc_cv_xor = (inv_mode & !(dec_mode & log_mode)) ? 0xFFFF : 0x0000;
   const uint16_t TestInvert = inv_mode ? 0xFFFF : 0x0000;
-  int increment;
-  int divinco;
-
-  CalcVCDelta(0x7F, self->Control & 0x7F, log_mode, dec_mode, inv_increment, (int16_t)(self->Current ^ vc_cv_xor), &increment, &divinco);
-  //printf("%d %d\n", divinco, increment);
+		const int divinco = CalcVCDivider(0x7F, self->Control & 0x7F, log_mode, dec_mode, (int16_t)(self->Current ^ vc_cv_xor));
 
   if((dec_mode & !(inv_mode & log_mode)) && ((self->Current & 0x8000) == (inv_mode ? 0x0000 : 0x8000) || (self->Current == 0)))
   {
@@ -781,7 +780,7 @@ static void Sweep_Clock(SPU_Sweep* self)
     if(dec_mode || ((self->Current ^ TestInvert) != 0x7FFF))
     {
      uint16_t PrevCurrent = self->Current;
-     self->Current = self->Current + increment;
+					self->Current = self->Current + CalcVCIncrement(self->Control & 0x7F, log_mode, dec_mode, inv_increment, (int16_t)(self->Current ^ vc_cv_xor));
 
      //printf("%04x %04x\n", PrevCurrent, self->Current);
 
@@ -999,48 +998,70 @@ static INLINE void ReleaseEnvelope(SPU_Voice *voice)
 }
 
 
+typedef struct SPU_Rate { uint8_t zs, speed; bool log_mode, dec_mode; } SPU_Rate;
+
+// The rate the envelope moves at now (the attack ends at the top)
+static INLINE SPU_Rate EnvelopeRate(SPU_ADSR* ADSR)
+{
+	uint8_t zs = 0x7F, speed;
+	bool log_mode, dec_mode;
+
+	if(ADSR->Phase == ADSR_ATTACK && ADSR->EnvLevel == 0x7FFF)
+		ADSR->Phase++;
+
+	switch(ADSR->Phase)
+	{
+		default:	// Won't happen, but helps shut up gcc warnings.
+		case ADSR_ATTACK:
+	speed = ADSR->AttackRate;
+	log_mode = ADSR->AttackExp;
+	dec_mode = false;
+	break;
+
+		case ADSR_DECAY:
+	zs = 0x1F << 2;
+	speed = ADSR->DecayRate;
+	log_mode = dec_mode = true;
+	break;
+
+		case ADSR_SUSTAIN:
+	speed = ADSR->SustainRate;
+	log_mode = ADSR->SustainExp;
+	dec_mode = ADSR->SustainDec;
+	break;
+
+		case ADSR_RELEASE:
+	zs = 0x1F << 2;
+	speed = ADSR->ReleaseRate;
+	log_mode = ADSR->ReleaseExp;
+	dec_mode = true;
+	break;
+	}
+
+	return (SPU_Rate){ zs, speed, log_mode, dec_mode };
+}
+
+// What a sample adds to the envelope's divider; it steps when that reaches 0x8000
+static INLINE int EnvelopeDivider(SPU_Voice *voice)
+{
+	const SPU_Rate r = EnvelopeRate(&voice->ADSR);
+	return CalcVCDivider(r.zs, r.speed, r.log_mode, r.dec_mode, (int16_t)voice->ADSR.EnvLevel);
+}
+
 static INLINE void RunEnvelope(SPU_Voice *voice)
 {
- SPU_ADSR *ADSR = &voice->ADSR;
- int increment;
- int divinco;
- int16_t uoflow_reset;
+	SPU_ADSR *ADSR = &voice->ADSR;
+	const SPU_Rate r = EnvelopeRate(ADSR);
+	const bool dec_mode = r.dec_mode;
 
- if(ADSR->Phase == ADSR_ATTACK && ADSR->EnvLevel == 0x7FFF)
-  ADSR->Phase++;
-
- //static INLINE void CalcVCDelta(const uint8_t zs, uint8_t speed, bool log_mode, bool decrement, bool inv_increment, int16_t Current, int *increment, int *divinco)
- switch(ADSR->Phase)
- {
-  default:	// Won't happen, but helps shut up gcc warnings.
-  case ADSR_ATTACK:
-	CalcVCDelta(0x7F, ADSR->AttackRate, ADSR->AttackExp, false, false, (int16_t)ADSR->EnvLevel, &increment, &divinco);
-	uoflow_reset = 0x7FFF;
-	break;
-
-  case ADSR_DECAY:
-	CalcVCDelta(0x1F << 2, ADSR->DecayRate, true, true, true, (int16_t)ADSR->EnvLevel, &increment, &divinco);
-	uoflow_reset = 0;
-	break;
-
-  case ADSR_SUSTAIN:
-	CalcVCDelta(0x7F, ADSR->SustainRate, ADSR->SustainExp, ADSR->SustainDec, ADSR->SustainDec, (int16_t)ADSR->EnvLevel, &increment, &divinco);
-	uoflow_reset = ADSR->SustainDec ? 0 : 0x7FFF;
-	break;
-
-  case ADSR_RELEASE:
-	CalcVCDelta(0x1F << 2, ADSR->ReleaseRate, ADSR->ReleaseExp, true, true, (int16_t)ADSR->EnvLevel, &increment, &divinco);
-	uoflow_reset = 0;
-	break;
- }
-
- ADSR->Divider += divinco;
+	ADSR->Divider += CalcVCDivider(r.zs, r.speed, r.log_mode, dec_mode, (int16_t)ADSR->EnvLevel);
  if(ADSR->Divider & 0x8000)
  {
   const uint16_t prev_level = ADSR->EnvLevel;
+		const int16_t uoflow_reset = dec_mode ? 0 : 0x7FFF;
 
   ADSR->Divider = 0;
-  ADSR->EnvLevel += increment;
+		ADSR->EnvLevel += CalcVCIncrement(r.speed, r.log_mode, dec_mode, dec_mode, (int16_t)ADSR->EnvLevel);
 
   if(ADSR->Phase == ADSR_ATTACK)
   {
@@ -1070,16 +1091,19 @@ static INLINE void CheckIRQAddr(uint32_t addr)
  }
 }
 
-static INLINE void WriteSPURAM(uint32_t addr, uint16_t value)
+// (irq: false where the SPU's IRQ is known to be off)
+static INLINE void WriteSPURAM(uint32_t addr, uint16_t value, const bool irq)
 {
- CheckIRQAddr(addr);
+	if(irq)
+		CheckIRQAddr(addr);
 
  SPURAM[addr] = value;
 }
 
-static INLINE uint16_t ReadSPURAM(uint32_t addr)
+static INLINE uint16_t ReadSPURAM(uint32_t addr, const bool irq)
 {
- CheckIRQAddr(addr);
+	if(irq)
+		CheckIRQAddr(addr);
  return(SPURAM[addr]);
 }
 
@@ -1140,15 +1164,15 @@ static INLINE uint32_t Get_Reverb_Offset(uint32_t in_offset)
 }
 
 // Inlined into the reverb code, which keeps its offsets in registers
-static INLINE int16_t RD_RVB2(uint16_t raw_offs, int32_t extra_offs)
+static INLINE int16_t RD_RVB2(uint16_t raw_offs, int32_t extra_offs, const bool irq)
 {
- return ReadSPURAM(Get_Reverb_Offset((raw_offs << 2) + extra_offs));
+	return ReadSPURAM(Get_Reverb_Offset((raw_offs << 2) + extra_offs), irq);
 }
 
-static INLINE void WR_RVB(uint16_t raw_offs, int16_t sample)
+static INLINE void WR_RVB(uint16_t raw_offs, int16_t sample, const bool irq)
 {
  if(SPUControl & 0x80)
-  WriteSPURAM(Get_Reverb_Offset(raw_offs << 2), sample);
+		WriteSPURAM(Get_Reverb_Offset(raw_offs << 2), sample, irq);
 }
 
 //
@@ -1238,7 +1262,7 @@ static int32_t IIASM(const int16_t alpha, const int16_t insamp)
 //
 // Take care to thoroughly test the reverb resampling code when modifying anything that uses RvbResPos.
 //
-static INLINE void RunReverb(const int32_t* in, int32_t* out)
+static INLINE void RunReverb(const int32_t* in, int32_t* out, const bool irq)
 {
  int32_t upsampled[2] = { 0, 0 };
 
@@ -1260,27 +1284,27 @@ static INLINE void RunReverb(const int32_t* in, int32_t* out)
   //
   for(unsigned lr = 0; lr < 2; lr++)
   {
-   const int16_t IIR_INPUT_A = ReverbSat((((RD_RVB2(IIR_SRC_A[lr ^ 0], 0) * IIR_COEF) >> 14) + ((downsampled[lr] * IN_COEF[lr]) >> 14)) >> 1);
-   const int16_t IIR_INPUT_B = ReverbSat((((RD_RVB2(IIR_SRC_B[lr ^ 1], 0) * IIR_COEF) >> 14) + ((downsampled[lr] * IN_COEF[lr]) >> 14)) >> 1);
-   const int16_t IIR_A = ReverbSat((((IIR_INPUT_A * IIR_ALPHA) >> 14) + (IIASM(IIR_ALPHA, RD_RVB2(IIR_DEST_A[lr], -1)) >> 14)) >> 1);
-   const int16_t IIR_B = ReverbSat((((IIR_INPUT_B * IIR_ALPHA) >> 14) + (IIASM(IIR_ALPHA, RD_RVB2(IIR_DEST_B[lr], -1)) >> 14)) >> 1);
+			const int16_t IIR_INPUT_A = ReverbSat((((RD_RVB2(IIR_SRC_A[lr ^ 0], 0, irq) * IIR_COEF) >> 14) + ((downsampled[lr] * IN_COEF[lr]) >> 14)) >> 1);
+			const int16_t IIR_INPUT_B = ReverbSat((((RD_RVB2(IIR_SRC_B[lr ^ 1], 0, irq) * IIR_COEF) >> 14) + ((downsampled[lr] * IN_COEF[lr]) >> 14)) >> 1);
+			const int16_t IIR_A = ReverbSat((((IIR_INPUT_A * IIR_ALPHA) >> 14) + (IIASM(IIR_ALPHA, RD_RVB2(IIR_DEST_A[lr], -1, irq)) >> 14)) >> 1);
+			const int16_t IIR_B = ReverbSat((((IIR_INPUT_B * IIR_ALPHA) >> 14) + (IIASM(IIR_ALPHA, RD_RVB2(IIR_DEST_B[lr], -1, irq)) >> 14)) >> 1);
 
-   WR_RVB(IIR_DEST_A[lr], IIR_A);
-   WR_RVB(IIR_DEST_B[lr], IIR_B);
+			WR_RVB(IIR_DEST_A[lr], IIR_A, irq);
+			WR_RVB(IIR_DEST_B[lr], IIR_B, irq);
 
-   const int32_t ACC = ((RD_RVB2(ACC_SRC_A[lr], 0) * ACC_COEF_A) >> 14) +
-		     ((RD_RVB2(ACC_SRC_B[lr], 0) * ACC_COEF_B) >> 14) +
-		     ((RD_RVB2(ACC_SRC_C[lr], 0) * ACC_COEF_C) >> 14) +
-		     ((RD_RVB2(ACC_SRC_D[lr], 0) * ACC_COEF_D) >> 14);
+			const int32_t ACC = ((RD_RVB2(ACC_SRC_A[lr], 0, irq) * ACC_COEF_A) >> 14) +
+		     ((RD_RVB2(ACC_SRC_B[lr], 0, irq) * ACC_COEF_B) >> 14) +
+		     ((RD_RVB2(ACC_SRC_C[lr], 0, irq) * ACC_COEF_C) >> 14) +
+		     ((RD_RVB2(ACC_SRC_D[lr], 0, irq) * ACC_COEF_D) >> 14);
 
-   const int16_t FB_A = RD_RVB2(MIX_DEST_A[lr] - FB_SRC_A, 0);
-   const int16_t FB_B = RD_RVB2(MIX_DEST_B[lr] - FB_SRC_B, 0);
+			const int16_t FB_A = RD_RVB2(MIX_DEST_A[lr] - FB_SRC_A, 0, irq);
+			const int16_t FB_B = RD_RVB2(MIX_DEST_B[lr] - FB_SRC_B, 0, irq);
    const int16_t MDA = ReverbSat((ACC + ((FB_A * ReverbNeg(FB_ALPHA)) >> 14)) >> 1);
    const int16_t MDB = ReverbSat(FB_A + ((((MDA * FB_ALPHA) >> 14) + ((FB_B * ReverbNeg(FB_X)) >> 14)) >> 1));
    const int16_t IVB = ReverbSat(FB_B + ((MDB * FB_X) >> 15));
 
-   WR_RVB(MIX_DEST_A[lr], MDA);
-   WR_RVB(MIX_DEST_B[lr], MDB);
+			WR_RVB(MIX_DEST_A[lr], MDA, irq);
+			WR_RVB(MIX_DEST_B[lr], MDB, irq);
 #if 0
    {
     static uint32_t sqcounter;
@@ -1349,25 +1373,8 @@ static INLINE void RunNoise(void)
 }
 
 // sample_clocks samples, mixing in the CD audio cd has for them (two halves each), or CDC_GetCDAudio's
-static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
+static INLINE void updateStatus(void)
 {
- while(sample_clocks > 0)
- {
-  // xxx[0] = left, xxx[1] = right
-
-  // Accumulated sound output.
-  int32_t accum[2] = { 0, 0 };
-
-  // Accumulated sound output for reverb input
-  int32_t accum_fv[2] = { 0, 0 };
-
-  // Output of reverb processing.
-  int32_t reverb[2] = { 0, 0 };
-
-  // Final output.
-  int32_t output[2] = { 0, 0 };
-
-  const uint32_t PhaseModCache = FM_Mode & ~ 1;
 /*
 **
 ** 0x1F801DAE Notes and Conjecture:
@@ -1394,13 +1401,112 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
 **
 **     *13 - Unknown, was set to 1 when testing with an SPU delay system reg value of 0x200921E1(test result might not be reliable, re-run).
 */
-  SPUStatus = SPUControl & 0x3F;
-  SPUStatus |= IRQAsserted ? 0x40 : 0x00;
+	SPUStatus = SPUControl & 0x3F;
+	SPUStatus |= IRQAsserted ? 0x40 : 0x00;
 
-  if(Regs[0xD6] == 0x4)	// TODO: Investigate more(case 0x2C in global regs r/w handler)
-   SPUStatus |= (CWA & 0x100) ? 0x800 : 0x000;
+	if(Regs[0xD6] == 0x4)	// TODO: Investigate more(case 0x2C in global regs r/w handler)
+		SPUStatus |= (CWA & 0x100) ? 0x800 : 0x000;
+}
 
-  const uint32_t quiet = (SPUControl & 0x40) ? 0 : QuietVoices & ~VoiceOn;
+// The end of a sample, from its voices' sums: CD audio, reverb and the main volume.
+static INLINE void finishSample(int32_t* accum, int32_t* accum_fv, const uint32_t* cd, const bool irq)
+{
+	// Output of reverb processing.
+	int32_t reverb[2] = { 0, 0 };
+
+	// Final output.
+	int32_t output[2] = { 0, 0 };
+
+	// "Mute" control doesn't seem to affect CD audio(though CD audio reverb wasn't tested...)
+	// TODO: If we add sub-sample timing accuracy, see if it's checked for every channel at different times, or just once.
+	if(!(SPUControl & 0x4000))
+	{
+		accum[0] = 0;
+		accum[1] = 0;
+		accum_fv[0] = 0;
+		accum_fv[1] = 0;
+	}
+
+	// Get CD-DA
+	{
+		int32_t cda_raw[2];
+		int32_t cdav[2];
+
+		if(cd)
+		{
+			cda_raw[0] = (int16_t)*cd;
+			cda_raw[1] = (int16_t)(*cd >> 16);
+		}
+		else
+			CDC_GetCDAudio(cda_raw);	// PS_CDC::GetCDAudio() guarantees the variables passed by reference will be set to 0,
+				// and that their range shall be -32768 through 32767.
+
+		WriteSPURAM(CWA | 0x000, cda_raw[0], irq);
+		WriteSPURAM(CWA | 0x200, cda_raw[1], irq);
+
+		for(unsigned i = 0; i < 2; i++)
+			cdav[i] = (cda_raw[i] * CDVol[i]) >> 15;
+
+		if(SPUControl & 0x0001)
+		{
+			accum[0] += cdav[0];
+			accum[1] += cdav[1];
+
+			if(SPUControl & 0x0004)	// TODO: Test this bit(and see if it is really dependent on bit0)
+			{
+				accum_fv[0] += cdav[0];
+				accum_fv[1] += cdav[1];
+			}
+		}
+	}
+
+	CWA = (CWA + 1) & 0x1FF;
+
+	for(unsigned lr = 0; lr < 2; lr++)
+		clamp(&accum_fv[lr], -32768, 32767);
+
+	RunReverb(accum_fv, reverb, irq);
+
+	for(unsigned lr = 0; lr < 2; lr++)
+	{
+		accum[lr] += ((reverb[lr] * ReverbVol[lr]) >> 15);
+		clamp(&accum[lr], -32768, 32767);
+		output[lr] = (accum[lr] * Sweep_ReadVolume(&GlobalSweep[lr])) >> 15;
+		clamp(&output[lr], -32768, 32767);
+	}
+
+	if(IntermediateBufferPos < 4096)	// Overflow might occur in some debugger use cases.
+	{
+		// 75%, for some (resampling) headroom.
+		for(unsigned lr = 0; lr < 2; lr++)
+			IntermediateBuffer[IntermediateBufferPos][lr] = (output[lr] * 3 + 2) >> 2;
+
+		IntermediateBufferPos++;
+	}
+
+	atomic_store_explicit(&spuMade, atomic_load_explicit(&spuMade, memory_order_relaxed) + 1, memory_order_release);
+
+	// Clock global sweep
+	for(unsigned lr = 0; lr < 2; lr++)
+		Sweep_ClockQuick(&GlobalSweep[lr]);
+}
+
+static INLINE void makeSamplesFor(int32_t sample_clocks, const uint32_t* cd, const bool irq)
+{
+	while(sample_clocks > 0)
+	{
+		// xxx[0] = left, xxx[1] = right
+
+		// Accumulated sound output.
+		int32_t accum[2] = { 0, 0 };
+
+		// Accumulated sound output for reverb input
+		int32_t accum_fv[2] = { 0, 0 };
+
+		const uint32_t PhaseModCache = FM_Mode & ~ 1;
+		updateStatus();
+
+		const uint32_t quiet = irq ? 0 : QuietVoices & ~VoiceOn;
   for(uint32_t m = quiet & ~QuietZeroed; m; m &= m - 1)
    Voices[__builtin_ctz(m)].PreLRSample = 0;
   QuietZeroed = quiet;
@@ -1416,7 +1522,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
    // SPU's IRQ is off (the voice's reads can raise it).
    if(quiet & (1U << voice_num))
    {
-    WriteSPURAM(0x400 | ((voice_num >> 1) * 0x200) | CWA, 0);
+				WriteSPURAM(0x400 | ((voice_num >> 1) * 0x200) | CWA, 0, irq);
     continue;
    }
 
@@ -1432,7 +1538,8 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
    //
    // Decode new samples if necessary.
    //
-   RunDecoder(voice);
+			if(irq || voice->DecodeAvail < 11)
+				RunDecoder(voice);
 
 
    //
@@ -1475,7 +1582,7 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
    {
     int index = voice_num >> 1;
 
-    WriteSPURAM(0x400 | (index * 0x200) | CWA, voice_pvs);
+				WriteSPURAM(0x400 | (index * 0x200) | CWA, voice_pvs, irq);
    }
 
 
@@ -1594,82 +1701,271 @@ static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
   VoiceOff = 0;
   VoiceOn = 0; 
 
-  // "Mute" control doesn't seem to affect CD audio(though CD audio reverb wasn't tested...)
-  // TODO: If we add sub-sample timing accuracy, see if it's checked for every channel at different times, or just once.
-  if(!(SPUControl & 0x4000))
-  {
-   accum[0] = 0;
-   accum[1] = 0;
-   accum_fv[0] = 0;
-   accum_fv[1] = 0;
-  }
+		finishSample(accum, accum_fv, cd, irq);
+		if(cd)
+			cd++;
+		RunNoise();
+		sample_clocks--;
+	}
+}
 
-  // Get CD-DA
-  {
-   int32_t cda_raw[2];
-   int32_t cdav[2];
 
-   if(cd)
-   {
-    cda_raw[0] = (int16_t)*cd;
-    cda_raw[1] = (int16_t)(*cd++ >> 16);
-   }
-   else
-    CDC_GetCDAudio(cda_raw);	// PS_CDC::GetCDAudio() guarantees the variables passed by reference will be set to 0,
-				// and that their range shall be -32768 through 32767.
+// Several samples at a time, a voice at a time: what a voice does depends on the others only through
+// phase modulation (the voice before it) and through the sound RAM, where the capture buffers and the
+// reverb are written sample by sample. batchable() leaves out a voice that may read either soon, as
+// well as the SPU's IRQ and keys, which are taken a sample at a time.
+enum { SPU_BATCH = 32 };
 
-   WriteSPURAM(CWA | 0x000, cda_raw[0]);
-   WriteSPURAM(CWA | 0x200, cda_raw[1]);
+static bool batchable(void)
+{
+	if((SPUControl & 0x8040) != 0x8000 || (VoiceOn | VoiceOff))
+		return false;
 
-   for(unsigned i = 0; i < 2; i++)
-    cdav[i] = (cda_raw[i] * CDVol[i]) >> 15;
+	// where the reverb's writes begin: at ReverbWA, unless an offset is longer than its buffer
+	uint32_t written = 0x40000;
+	if(SPUControl & 0x80)
+	{
+		const uint32_t most = 0x40000 - ReverbWA;
+		written = ReverbWA;
+		for(unsigned lr = 0; lr < 2; lr++)
+			if((uint32_t)IIR_DEST_A[lr] << 2 > most || (uint32_t)IIR_DEST_B[lr] << 2 > most ||
+			   (uint32_t)MIX_DEST_A[lr] << 2 > most || (uint32_t)MIX_DEST_B[lr] << 2 > most)
+				return false;
+	}
 
-   if(SPUControl & 0x0001)
-   {
-    accum[0] += cdav[0];
-    accum[1] += cdav[1];
+	// (a voice reads two words a sample at most, from where it is or from its loop's start)
+	const uint32_t reach = SPU_BATCH * 2 + 8;
+	for(uint32_t live = ~QuietVoices & 0xFFFFFF; live; live &= live - 1)
+	{
+		const SPU_Voice* v = &Voices[__builtin_ctz(live)];
+		const uint32_t at = v->CurAddr & 0x3FFFF, loop = v->LoopAddr & 0x3FFF8;
+		if(at < 0x800 || at + reach > written || loop < 0x800 || loop + reach > written)
+			return false;
+	}
+	return true;
+}
 
-    if(SPUControl & 0x0004)	// TODO: Test this bit(and see if it is really dependent on bit0)
-    {
-     accum_fv[0] += cdav[0];
-     accum_fv[1] += cdav[1];
-    }
-   }
-  }
+// The voice's next n samples before its volumes, fewer if it falls quiet; the number made.
+static INLINE int batchVoice(SPU_Voice* const voice, const unsigned voice_num, const int n, int32_t* restrict out, const int32_t* restrict mod, const int16_t* restrict noise)
+{
+	int i = 0;
+	while(i < n)
+	{
+		if(voice->DecodePlayDelay)
+			voice->IgnoreSampLA = false;
 
-  CWA = (CWA + 1) & 0x1FF;
+		if(voice->DecodeAvail < 11)
+			RunDecoder(voice);
 
-  RunNoise();
+		// The samples up to the envelope's next step, all at the same level
+		const int32_t level = (int16_t)voice->ADSR.EnvLevel;
+		const bool waiting = voice->DecodePlayDelay;
+		int m = 1, div = 0;
+		if(!waiting)
+		{
+			div = EnvelopeDivider(voice);
+			if(!quietable(voice, voice_num))
+			{
+				m = n - i;
+				if(div)
+				{
+					const int steps = (0x8000 - (int)voice->ADSR.Divider + div - 1) / div;
+					if(steps < m)
+						m = steps;
+				}
+			}
+		}
 
-  for(unsigned lr = 0; lr < 2; lr++)
-   clamp(&accum_fv[lr], -32768, 32767);
-  
-  RunReverb(accum_fv, reverb);
+		int j = 0;
+		uint32_t phase = voice->CurPhase, pos = voice->DecodeReadPos, avail = voice->DecodeAvail;
+		const uint32_t pitch = voice->Pitch > 0x3FFF ? 0x3FFF : voice->Pitch;
+		for(;;)
+		{
+			int32_t pvs = 0;
+			if(level)
+			{
+				if(noise)
+					pvs = (noise[i + j] * level) >> 15;
+				else
+				{
+					const int16_t* fir = FIR_Table[phase >> 4];
+#if defined(__ARM_NEON)
+					int16x4_t s4;
+					if(MDFN_LIKELY(pos <= 0x1C))
+						s4 = vld1_s16(&voice->DecodeBuffer[pos]);
+					else
+					{
+						const int16_t w4[4] = { voice->DecodeBuffer[pos], voice->DecodeBuffer[(pos + 1) & 0x1F], voice->DecodeBuffer[(pos + 2) & 0x1F], voice->DecodeBuffer[(pos + 3) & 0x1F] };
+						s4 = vld1_s16(w4);
+					}
+					pvs = addLanes(vmull_s16(s4, vld1_s16(fir))) >> 15;
+#else
+					pvs = (voice->DecodeBuffer[pos] * fir[0] + voice->DecodeBuffer[(pos + 1) & 0x1F] * fir[1] +
+					       voice->DecodeBuffer[(pos + 2) & 0x1F] * fir[2] + voice->DecodeBuffer[(pos + 3) & 0x1F] * fir[3]) >> 15;
+#endif
+					pvs = (pvs * level) >> 15;
+				}
+			}
+			out[i + j] = pvs;
 
-  for(unsigned lr = 0; lr < 2; lr++)
-  {
-   accum[lr] += ((reverb[lr] * ReverbVol[lr]) >> 15);
-   clamp(&accum[lr], -32768, 32767);
-   output[lr] = (accum[lr] * Sweep_ReadVolume(&GlobalSweep[lr])) >> 15;
-   clamp(&output[lr], -32768, 32767);
-  }
+			if(!waiting)
+			{
+				uint32_t inc = pitch;
+				if(mod)
+				{
+					inc = voice->Pitch + (((int16_t)voice->Pitch * mod[i + j]) >> 15);
+					if(inc > 0x3FFF)
+						inc = 0x3FFF;
+				}
+				phase += inc;
+				avail -= phase >> 12;
+				pos = (pos + (phase >> 12)) & 0x1F;
+				phase &= 0xFFF;
+			}
 
-  if(IntermediateBufferPos < 4096)	// Overflow might occur in some debugger use cases.
-  {
-   // 75%, for some (resampling) headroom.
-   for(unsigned lr = 0; lr < 2; lr++)
-    IntermediateBuffer[IntermediateBufferPos][lr] = (output[lr] * 3 + 2) >> 2;
+			if(++j == m)
+				break;
 
-   IntermediateBufferPos++;
-  }
+			if(avail < 11)
+			{
+				// (the end of a block may silence the voice, so it begins a round of its own)
+				if((voice->DecodeFlags & 0x1) && !(voice->CurAddr & 0x7))
+					break;
+				voice->DecodeAvail = avail;
+				RunDecoder(voice);
+				avail = voice->DecodeAvail;
+			}
+		}
+		voice->CurPhase = phase; voice->DecodeReadPos = pos; voice->DecodeAvail = avail;
+		i += j;
 
-  sample_clocks--;
-  atomic_store_explicit(&spuMade, atomic_load_explicit(&spuMade, memory_order_relaxed) + 1, memory_order_release);
+		if(waiting)
+			voice->DecodePlayDelay--;
+		else
+		{
+			voice->ADSR.Divider += div * (j - 1);
+			RunEnvelope(voice);
+		}
 
-  // Clock global sweep
-  for(unsigned lr = 0; lr < 2; lr++)
-   Sweep_ClockQuick(&GlobalSweep[lr]);
- }
+		if(quietable(voice, voice_num))
+		{
+			QuietVoices |= 1U << voice_num;
+			break;
+		}
+		QuietVoices &= ~(1U << voice_num);
+	}
+	return i;
+}
+
+// Adds a voice's samples at one side's volume, and clocks that volume.
+static INLINE void batchVolume(SPU_Sweep* const sweep, const int n, const int32_t* restrict in, int32_t* restrict sum, int32_t* restrict fv)
+{
+	int32_t lv[SPU_BATCH];
+	if(sweep->Control & 0x8000)
+		for(int i = 0; i < n; i++)
+		{
+			lv[i] = (in[i] * (int16_t)sweep->Current) >> 15;
+			Sweep_Clock(sweep);
+		}
+	else
+	{
+		// (a volume written since the last sample counts from the second one)
+		lv[0] = (in[0] * (int16_t)sweep->Current) >> 15;
+		sweep->Current = (sweep->Control & 0x7FFF) << 1;
+		const int32_t vol = (int16_t)sweep->Current;
+		for(int i = 1; i < n; i++)
+			lv[i] = (in[i] * vol) >> 15;
+	}
+	for(int i = 0; i < n; i++)
+		sum[i] += lv[i];
+	if(fv)
+		for(int i = 0; i < n; i++)
+			fv[i] += lv[i];
+}
+
+static void makeBatch(const int n, const uint32_t* cd)
+{
+	int32_t sum[2][SPU_BATCH] = { { 0 } }, fv[2][SPU_BATCH] = { { 0 } }, made[2][SPU_BATCH], capture[2][SPU_BATCH] = { { 0 } };
+	int16_t noise[SPU_BATCH];
+	int before = -1;  // the voice whose samples made[1] holds
+
+	for(int i = 0; i < n; i++)
+	{
+		noise[i] = (int16_t)LFSR;
+		RunNoise();
+	}
+
+	for(uint32_t m = QuietVoices & ~QuietZeroed; m; m &= m - 1)
+		Voices[__builtin_ctz(m)].PreLRSample = 0;
+	QuietZeroed = QuietVoices;
+
+	int32_t *out = made[0], *last = made[1];
+	for(uint32_t live = ~QuietVoices & 0xFFFFFF; live; live &= live - 1)
+	{
+		const int voice_num = __builtin_ctz(live);
+		SPU_Voice *voice = &Voices[voice_num];
+
+		const int32_t* mod = NULL;
+		if(FM_Mode & ~1 & (1U << voice_num))
+		{
+			if(before != voice_num - 1)
+				memset(last, 0, sizeof made[0]);
+			mod = last;
+		}
+
+		const int k = batchVoice(voice, voice_num, n, out, mod, (Noise_Mode & (1U << voice_num)) ? noise : NULL);
+		for(int i = k; i < n; i++)
+			out[i] = 0;
+		voice->PreLRSample = out[n - 1];
+		if(k < n)
+			QuietZeroed |= 1U << voice_num;
+
+		if(voice_num == 1 || voice_num == 3)
+			memcpy(capture[voice_num >> 1], out, n * sizeof *out);
+
+		for(unsigned lr = 0; lr < 2; lr++)
+			batchVolume(&voice->Sweep[lr], k, out, sum[lr], (Reverb_Mode & (1U << voice_num)) ? fv[lr] : NULL);
+
+		int32_t* t = last; last = out; out = t;
+		before = voice_num;
+	}
+
+	for(int i = 0; i < n; i++)
+	{
+		int32_t accum[2] = { sum[0][i], sum[1][i] }, accum_fv[2] = { fv[0][i], fv[1][i] };
+		updateStatus();
+		WriteSPURAM(0x400 | CWA, capture[0][i], false);
+		WriteSPURAM(0x600 | CWA, capture[1][i], false);
+		finishSample(accum, accum_fv, cd, false);
+		if(cd)
+			cd++;
+	}
+}
+
+// (Nothing in here changes SPUControl.)
+static void makeSamples(int32_t sample_clocks, const uint32_t* cd)
+{
+	while(sample_clocks >= 4)
+	{
+		int n = 1;
+		if(batchable())
+		{
+			n = sample_clocks < SPU_BATCH ? sample_clocks : SPU_BATCH;
+			makeBatch(n, cd);
+		}
+		else if(VoiceOn | VoiceOff)
+			makeSamplesFor(n, cd, SPUControl & 0x40);
+		else
+			break;
+		sample_clocks -= n;
+		if(cd)
+			cd += n;
+	}
+
+	if(SPUControl & 0x40)
+		makeSamplesFor(sample_clocks, cd, true);
+	else
+		makeSamplesFor(sample_clocks, cd, false);
 }
 
 static bool spuThreaded(void);
@@ -1712,10 +2008,10 @@ int32_t SPU_UpdateFromCDC(int32_t clocks)
 void SPU_WriteDMA(uint32_t V)
 {
  //SPUIRQ_DBG("DMA Write, RWAddr after=0x%06x", RWAddr);
- WriteSPURAM(RWAddr, V);
+	WriteSPURAM(RWAddr, V, true);
  RWAddr = (RWAddr + 1) & 0x3FFFF;
 
- WriteSPURAM(RWAddr, V >> 16);
+	WriteSPURAM(RWAddr, V >> 16, true);
  RWAddr = (RWAddr + 1) & 0x3FFFF;
 
 
@@ -1726,10 +2022,10 @@ uint32_t SPU_ReadDMA(void)
 {
  uint32_t ret;
 
- ret = (uint16_t)ReadSPURAM(RWAddr);
+	ret = (uint16_t)ReadSPURAM(RWAddr, true);
  RWAddr = (RWAddr + 1) & 0x3FFFF;
 
- ret |= (uint32_t)(uint16_t)ReadSPURAM(RWAddr) << 16;
+	ret |= (uint32_t)(uint16_t)ReadSPURAM(RWAddr, true) << 16;
  RWAddr = (RWAddr + 1) & 0x3FFFF;
 
  CheckIRQAddr(RWAddr);
@@ -1887,7 +2183,7 @@ void SPU_Write(int64_t timestamp, uint32_t A, uint16_t V)
 	      //SPUIRQ_DBG("Set RWAddr=0x%06x", RWAddr);
 	      break;
 
-   case 0x28: WriteSPURAM(RWAddr, V);
+			case 0x28: WriteSPURAM(RWAddr, V, true);
 	      RWAddr = (RWAddr + 1) & 0x3FFFF;
 	      CheckIRQAddr(RWAddr);
 	      break;
@@ -1976,7 +2272,7 @@ uint16_t SPU_Read(int64_t timestamp, uint32_t A)
    case 0x28: ;
 
 	      {
-	       uint16_t ret = ReadSPURAM(RWAddr);
+	       uint16_t ret = ReadSPURAM(RWAddr, true);
 
 	       RWAddr = (RWAddr + 1) & 0x3FFFF;
 	       CheckIRQAddr(RWAddr);
@@ -2061,6 +2357,31 @@ static bool spuThreaded(void)
  return spuThread && (!(spuThread->control & 0x40) || spuLagged());
 }
 
+// The samples queued at head, along with those queued right after them (often one or two at a time),
+// which are quicker to make together; the new head.
+static unsigned spuRunSamples(struct SpuThread* t, unsigned head, unsigned tail)
+{
+	uint32_t cd[256];
+	unsigned n = 0;
+	while(head != tail)
+	{
+		const uint32_t* w = &t->ring[head % SPU_RING];
+		if((*w & 15) == SPU_SKIP)
+		{
+			head += SPU_RING - head % SPU_RING;
+			continue;
+		}
+		const unsigned m = *w >> 8;
+		if((*w & 15) != SPU_RUN || n + m > 256)
+			break;
+		memcpy(cd + n, w + 1, m * sizeof *cd);
+		n += m;
+		head += 1 + m;
+	}
+	makeSamples(n, cd);
+	return head;
+}
+
 // The queued jobs from head to tail; the new head.
 static unsigned spuRunJobs(struct SpuThread* t, unsigned head, unsigned tail)
 {
@@ -2072,7 +2393,7 @@ static unsigned spuRunJobs(struct SpuThread* t, unsigned head, unsigned tail)
    case SPU_SKIP: head += SPU_RING - head % SPU_RING; break;
    case SPU_WRITE: SPU_Write(0, *w >> 4 & 0x3FF, *w >> 16); head++; break;
    case SPU_DMA: SPU_WriteDMA(w[1]); head += 2; break;
-   case SPU_RUN: makeSamples(*w >> 8, w + 1); head += 1 + (*w >> 8); break;
+			case SPU_RUN: head = spuRunSamples(t, head, tail); break;
   }
  }
  return head;
