@@ -143,7 +143,7 @@ static void showMessage(const char* text, unsigned frames) {
 
 static bool openArchive(const char* path) {
 	const char* where = optionValue(environ_cb, "arq_psx_archives");
-	enum ArchiveMode mode = !where ? ARCHIVE_RAM : !strcmp(where, "In Place") ? ARCHIVE_IN_PLACE :
+	enum ArchiveMode mode = !where || !strcmp(where, "In Place") ? ARCHIVE_IN_PLACE :
 	                        !strcmp(where, "RAM, compressed") ? ARCHIVE_RAM_COMPRESSED : !strcmp(where, "Storage") ? ARCHIVE_STORAGE : ARCHIVE_RAM;
 	const char* folder = NULL;
 	if (mode == ARCHIVE_STORAGE && (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder)) folder = NULL;
@@ -397,8 +397,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_psx_archives", "Archives", NULL,
 		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
 		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
-		"less. A CHD inside goes to RAM as it is.",
-		NULL, "media", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "RAM" },
+		"less. Applies when a game next starts.",
+		NULL, "media", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "In Place" },
 	{ "arq_psx_cd_preload", "Preload Disc into RAM", NULL,
 		"Reads the whole disc image into memory first, for slow cards and drives. Applies when a game next "
 		"starts.",
