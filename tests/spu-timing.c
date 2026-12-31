@@ -72,9 +72,63 @@ static int keys(int mode) {
 	return 0;
 }
 
+// The IRQ at each half of the first capture buffer, moved on to the other half as it comes, as a program
+// does that reads what was captured: when each comes, in samples. The address is written with the IRQ
+// off, or with it on. From the 10th on they come in a new machine, from a state.
+enum { IRQS = 20 };
+static int capture(int mode, bool on, double* when) {
+	struct Psx* p = machine(mode);
+	CHECK(p, "a machine");
+	// Elsewhere first, with nothing there to raise it
+	spuWrite(p, SPU + 0x1A4, 0x8000);
+	spuWrite(p, CONTROL, 0xC040);
+	pass(p, 700 * SAMPLE);
+	int half = 0;
+	int64_t began = p->cycles, last = began;
+	spuWrite(p, SPU + 0x1A4, 0);
+	for (int n = 0; n < IRQS; n++) {
+		p->iStat &= (uint16_t) ~(1 << IRQ_SPU);
+		if (!on) spuWrite(p, CONTROL, 0xC000);
+		if (n) spuWrite(p, SPU + 0x1A4, (half ^= 1) * 0x200 / 8);
+		if (on) spuWrite(p, CONTROL, 0xC000);
+		spuWrite(p, CONTROL, 0xC040);
+		while (!(p->iStat & 1 << IRQ_SPU)) {
+			pass(p, 64);
+			CHECK(p->cycles - last < 2000 * SAMPLE, "the IRQ comes");
+		}
+		last = p->cycles;
+		when[n] = (double) (last - began) / SAMPLE;
+		if (n == IRQS / 2) {
+			size_t const size = psxStateSize(p);
+			uint8_t* state = malloc(size);
+			CHECK(state && psxSaveState(p, state, size), "a state saved");
+			destroy(p);
+			p = machine(mode);
+			CHECK(p && psxLoadState(p, state, size), "and loaded");
+			free(state);
+		}
+	}
+	destroy(p);
+	return 0;
+}
+
 int main(void) {
 	for (int mode = MODE_FAST; mode <= MODE_EXACT; mode++) {
 		if (keys(mode)) return 1;
+	}
+	for (int on = 0; on < 2; on++) {
+		static double when[3][IRQS];
+		for (int mode = MODE_FAST; mode <= MODE_EXACT; mode++) {
+			if (capture(mode, on, when[mode])) return 1;
+		}
+		for (int mode = MODE_FAST; mode < MODE_EXACT; mode++) {
+			for (int n = 0; n < IRQS; n++) {
+				double const late = when[mode][n] - when[MODE_EXACT][n];
+				if (late > -2 && late < 2) continue;
+				fprintf(stderr, "FAIL: %s mode: IRQ %d in a capture buffer %.1f samples late\n", modes[mode], n, late);
+				return 1;
+			}
+		}
 	}
 	puts("SPU timing: ok");
 	return 0;

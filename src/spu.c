@@ -2046,14 +2046,19 @@ struct SpuThread {
 
 static struct SpuThread* spuThread;
 
+// Whether the IRQ's address is in the capture buffers, the first 0x1000 bytes of SPU RAM. A program that
+// waits for it there reads the half just filled and may write what it makes of that where the reverb plays
+// it, all within the next half: IRQ_LAG samples late would be that whole half.
+static atomic_bool irqCapture;
+
 static bool spuLagged(void)
 {
- return spuThread && P->mode == MODE_FAST;
+ return spuThread && P->mode == MODE_FAST && !atomic_load_explicit(&irqCapture, memory_order_relaxed);
 }
 
 static bool spuThreaded(void)
 {
- return spuThread && (!(spuThread->control & 0x40) || P->mode == MODE_FAST);
+ return spuThread && (!(spuThread->control & 0x40) || spuLagged());
 }
 
 // The queued jobs from head to tail; the new head.
@@ -2267,7 +2272,7 @@ static void spuStartThread(struct Psx* p)
 }
 
 // Whether SPU RAM accesses can raise the SPU's IRQ (then its samples have to come on time; not in the
-// Fast mode, where it comes IRQ_LAG samples late anyway).
+// Fast mode, where it comes IRQ_LAG samples late anyway, unless it's in the capture buffers).
 bool spuIrqArmed(void) {
  if(spuLagged()) return false;
  return spuThread ? spuThread->control & 0x40 : SPUControl & 0x40;
@@ -2278,6 +2283,7 @@ void spuReset(struct Psx* p) {
  P = p;
  irqLevel = false;
  atomic_store(&irqDue, 0);
+ atomic_store(&irqCapture, false);
  memset(SPURAM, 0, sizeof SPURAM);
  IntermediateBufferPos = 0;
  SPU_Power();
@@ -2299,6 +2305,12 @@ uint16_t spuRead(struct Psx* p, uint32_t address) {
  return SPU_Read(p->cycles, address);
 }
 
+static void spuCapture(struct Psx* p, bool in) {
+ spuSync();
+ if(atomic_exchange(&irqDue, 0)) psxIrq(p, IRQ_SPU);
+ atomic_store(&irqCapture, in);
+}
+
 void spuWrite(struct Psx* p, uint32_t address, uint16_t value) {
  // The Fast and Balanced modes make samples 32 at a time while the IRQ is off: arming it, they're
  // made up to now first, and then one by one
@@ -2306,8 +2318,12 @@ void spuWrite(struct Psx* p, uint32_t address, uint16_t value) {
  // Voices keyed on, then off, within those 32 samples would have both at the same one, where the off is
  // lost and they sound on: the samples due are made before either
  bool keying = p->mode != MODE_EXACT && (address & 0x3FF) >= 0x188 && (address & 0x3FF) <= 0x18E;
- if(arming || keying)
+ // The IRQ's address into the capture buffers, or out of them, changes when it comes: the samples due are
+ // made first, and one found before that comes now
+ bool moving = p->mode == MODE_FAST && (address & 0x3FF) == 0x1A4 && (value < 0x200) != atomic_load(&irqCapture);
+ if(arming || keying || moving)
   cdromRun(p);
+ if(moving) spuCapture(p, value < 0x200);
  if(spuThreaded() && !arming)
  {
   uint32_t* w = spuReserve(1);
@@ -2321,7 +2337,7 @@ void spuWrite(struct Psx* p, uint32_t address, uint16_t value) {
  }
  if(spuThread && (address & 0x3FF) == 0x1AA)
   spuThread->control = value;
- if(arming)
+ if(arming || moving)
   cdromRun(p);
 }
 
@@ -2456,6 +2472,7 @@ void spuState(struct SaveState* s) {
  STATE(s, irqLevel);
  if(s->load && s->data)
   spuLoaded();
+ if(s->load && s->data) atomic_store(&irqCapture, IRQAddr < 0x800);
  if(spuThread) spuThread->control = SPUControl;
 }
 
