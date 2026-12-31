@@ -930,12 +930,13 @@ void cpuRun(struct Psx* p, int64_t until) {
 	}
 	bool const rom = blocks && jitLeavesRom(p) && plainRun(p);
 	while (p->cycles < until) {
-		if (p->cycles >= p->nextEvent) {
-			psxEvents(p);
-		}
+		// (before the events, which the loop runs itself: twice in a row, an IRQ's would come an instruction early)
 		if (rom && uncachedRom(p, p->cpu.pc)) {
 			cpuLoop(p, until, true);
 			continue;
+		}
+		if (p->cycles >= p->nextEvent) {
+			psxEvents(p);
 		}
 		if (blocks && !p->cpu.branched && !irqPending(p) && jitRun(p, until)) {
 			continue;

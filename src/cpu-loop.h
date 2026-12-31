@@ -302,8 +302,8 @@ static __attribute__((noinline)) void cpuLoop(struct Psx* p, int64_t until, bool
 again:
 	p->laps.to = 1;
 	if (p->cycles >= until) return;
-	if (p->cycles >= p->nextEvent) psxEvents(p);
 	if (rom && !uncachedRom(p, c->pc)) return;
+	if (p->cycles >= p->nextEvent) psxEvents(p);
 	limit = p->nextEvent < until ? p->nextEvent : until;
 	cycles = p->cycles;
 	// (a delay slot too: slot tells one by the jump before it, which the loop has to have run)
