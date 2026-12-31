@@ -255,9 +255,9 @@ bool psxLoadExe(struct Psx* p, const uint8_t* data, size_t size) {
 }
 
 // A save state: "APSX", the version, then each part's state. Version 2 adds the CD's audio lock and
-// mute at the end, version 3 whether the CD's queued response waits for a command's; older states
-// still load, with what they lack as at power-on.
-enum { STATE_VERSION = 3 };
+// mute at the end, version 3 whether the CD's queued response waits for a command's, version 4 how long
+// the SPU's IRQ has left; older states still load, with what they lack as at power-on.
+enum { STATE_VERSION = 4 };
 
 // Loading keeps the recompiled code that still holds: the instruction cache's lines the state changes
 // count as changed, and code from RAM it changes goes.
@@ -346,7 +346,6 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	char magic[4] = "APSX";
 	uint32_t version = STATE_VERSION;
 	if (s->data) {
-		spuSettle(s->load);
 		if (s->load || p->replayed) forgetLoops(p);
 	}
 	STATE(s, magic);
@@ -413,6 +412,7 @@ static void psxState(struct Psx* p, struct SaveState* s) {
 	cdromState(s);
 	mdecState(p, s);
 	cdromState2(s);
+	spuState2(p, s);
 	if (p->board) boardState(p, s);
 }
 

@@ -2273,15 +2273,6 @@ bool spuIrqArmed(void) {
  return spuThread ? spuThread->control & 0x40 : SPUControl & 0x40;
 }
 
-// Before a state is saved or loaded: everything queued made, and an IRQ found but not yet due
-// raised now (so that a run from the state goes on as this one does) or, loading, dropped.
-void spuSettle(bool load) {
- spuSync();
- uint64_t due = atomic_exchange(&irqDue, 0);
- if(due && !load)
-  psxIrq(P, IRQ_SPU);
-}
-
 void spuReset(struct Psx* p) {
  spuSync();
  P = p;
@@ -2463,4 +2454,18 @@ void spuState(struct SaveState* s) {
  if(s->load && s->data)
   spuLoaded();
  if(spuThread) spuThread->control = SPUControl;
+}
+
+// The samples left until an IRQ the Fast mode has found is due (0: none), so that a run from the state
+// goes on as this one does. States before version 4 were saved with it raised.
+void spuState2(struct Psx* p, struct SaveState* s) {
+ uint16_t left = 0;
+ uint64_t due = atomic_load(&irqDue);
+ if(due) left = due > spuQueued ? (uint16_t)(due - spuQueued) : 1;
+ if(!s->version) STATE(s, left);
+ if(!s->load || !s->data) return;
+ if(s->version) left = 0;
+ if(left > IRQ_LAG + 1) left = IRQ_LAG + 1;
+ atomic_store(&irqDue, left && spuLagged() ? spuQueued + left : 0);
+ if(left && !spuLagged()) psxIrq(p, IRQ_SPU);
 }

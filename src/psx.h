@@ -611,7 +611,7 @@ bool spuIrqArmed(void);
 void spuSetBoard(struct Psx* p);  // the arcade board whose drive's sound is added, or NULL
 int spuSamples(int16_t* out);
 void spuState(struct SaveState* s);
-void spuSettle(bool load);
+void spuState2(struct Psx* p, struct SaveState* s);
 void gpuFrameStarts(struct Psx* p);
 
 // cdrom.c
