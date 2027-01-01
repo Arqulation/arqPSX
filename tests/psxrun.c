@@ -9,10 +9,10 @@
 #include <time.h>
 #include <signal.h>
 #include <sys/time.h>
-#include <sys/syscall.h>
-#include <ucontext.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <sys/syscall.h>
+#include <ucontext.h>
 #include <linux/perf_event.h>
 #endif
 #include "psx.h"
@@ -35,7 +35,9 @@
 static uintptr_t profSamples[1 << 22];
 static uint32_t profSeqs[1 << 22];
 static volatile int profCount;
+#if defined(__linux__)
 static timer_t profTimer;
+#endif
 
 // Every block the recompiler made, in order: a sample in its code is its if it was the last made there
 // before the sample (the Fast mode throws blocks away and makes new ones in their place).
@@ -77,6 +79,7 @@ static void profCompiled(uint32_t pc, int count, const uint32_t* words, const ui
 	profSeq = (uint32_t) profBlockCount;
 }
 
+#if defined(__linux__)
 static void profHandler(int sig, siginfo_t* info, void* context) {
 #if defined(__x86_64__)
 	uintptr_t ip = ((ucontext_t*) context)->uc_mcontext.gregs[REG_RIP];
@@ -90,6 +93,7 @@ static void profHandler(int sig, siginfo_t* info, void* context) {
 		profSamples[profCount++] = ip;
 	}
 }
+#endif
 
 // PSXRUN_COUNT=1: the emulation thread's instructions and cycles from PSXRUN_FROM on (Linux), steadier
 // than the time for comparing builds
@@ -113,6 +117,7 @@ static void countReport(void) {
 }
 
 static void profStart(void) {
+#if defined(__linux__)
 	struct sigaction sa = { 0 };
 	sa.sa_sigaction = profHandler;
 	sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -123,6 +128,9 @@ static void profStart(void) {
 	ev._sigev_un._tid = (pid_t) syscall(SYS_gettid);
 	struct itimerspec t = { { 0, 100000 }, { 0, 100000 } };
 	if (timer_create(CLOCK_THREAD_CPUTIME_ID, &ev, &profTimer) == 0) timer_settime(profTimer, 0, &t, NULL);
+#else
+	fputs("PSXRUN_PROF: the profiler is Linux only\n", stderr);
+#endif
 }
 
 static int countDesc(const void* a, const void* b) {
@@ -132,7 +140,9 @@ static int countDesc(const void* a, const void* b) {
 }
 
 static void profReport(struct Psx* p) {
+#if defined(__linux__)
 	timer_delete(profTimer);
+#endif
 	int n = profCount, inJit = 0;
 	// guest opcode classes in recompiled code, and host addresses elsewhere (by 64-byte bucket)
 	static uint64_t ops[64][2], host[1 << 16][2];
