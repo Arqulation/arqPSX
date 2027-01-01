@@ -88,7 +88,7 @@ unsigned retro_api_version(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof *info);
-	info->library_version = "1.4.3";
+	info->library_version = "1.4.4";
 	info->need_fullpath = true;
 	// .zip and .7z are taken unopened, so a zipped .cue keeps its .bin (RetroArch would unpack the .cue
 	// alone) and an arcade set keeps its parts; achievements identify the plain discs, not one in an archive
