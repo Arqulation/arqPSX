@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "jit-internal.h"
+#include "codemem.h"
 
 // Native code for blocks of instructions the instruction cache holds. A block is compiled from the
 // cache's words and runs only while its lines are unchanged, so every fetch in it is a hit and RAM
@@ -353,7 +354,9 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 			for (int tries = 0;; tries++) {
 				if (!j->chunkEnd) newChunk(j);
 				start = j->arena + j->hot;
+				codeMemWrite();
 				end = backendCompile(j, b, version, start, j->arena + j->chunkEnd - CHUNK_COLD, j->arena + j->cold, j->arena + j->chunkEnd, &hotEnd);
+				codeMemRun();
 				if (end) break;
 				if (tries || j->used + 64 * 1024 > ARENA_SIZE) {
 					if (mayFlush) jitFlush(p);
@@ -373,7 +376,9 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 		}
 		uint8_t* start = j->arena + j->used;
 		uint8_t* hotEnd;
+		codeMemWrite();
 		uint8_t* end = j->ops ? opsCompile(j, b, start, j->arena + ARENA_SIZE) : backendCompile(j, b, version, start, j->arena + ARENA_SIZE, NULL, NULL, &hotEnd);
+		codeMemRun();
 		if (!end) {
 			if (mayFlush) jitFlush(p);
 			return NULL;
@@ -678,8 +683,10 @@ static void stubs(struct Psx* p, struct Jit* j) {
 		opsStubs(j);
 		return;
 	}
+	codeMemWrite();
 	backendStubs(p, j);
 	backendFlush(j->arena, j->arena + j->used);
+	codeMemRun();
 }
 
 static bool create(struct Psx* p, bool ops) {
@@ -687,7 +694,7 @@ static bool create(struct Psx* p, bool ops) {
 	if (!j) return false;
 	j->clock = 100;
 	j->ops = ops;
-	j->arena = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | (ops ? 0 : PROT_EXEC), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	j->arena = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | (ops ? 0 : PROT_EXEC), ops ? MAP_PRIVATE | MAP_ANONYMOUS : CODEMEM_FLAGS, -1, 0);
 	j->pages = calloc(PAGES + TABLE_SIZE, sizeof *j->pages);
 	j->table = j->pages ? (struct Block**) (j->pages + PAGES) : NULL;
 	ramPages(p, j);

@@ -9,6 +9,7 @@
 // x19-x28. The Fast and Balanced modes' blocks keep guest registers in x27, x28, w14, w15 and w17.
 
 #include "../../jit-internal.h"
+#include "codemem.h"
 #include "a64/emit.h"
 
 enum { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17, X19 = 19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30 };
@@ -826,12 +827,14 @@ static uint8_t* bFinish(struct Compile* k, struct Block* b) {
 }
 
 void backendFlush(uint8_t* start, uint8_t* end) {
-	__builtin___clear_cache((char*) start, (char*) end);
+	codeMemFlush((char*) start, (char*) end);
 }
 
 // A link's branch at site straight to a block, or back to the link's way through its cell.
 void backendPatchJump(uint8_t* site, uint8_t* to) {
+	codeMemWrite();
 	patchBranch(site, to);
+	codeMemRun();
 	backendFlush(site, site + 4);
 }
 
