@@ -15,6 +15,7 @@
 #include "psx.h"
 #include "stick.h"
 #include "disc.h"
+#include "disc-ahead.h"
 #include "gfx-egl.h"
 #include "gfx-gl.h"
 #include "gfx-vulkan.h"
@@ -165,8 +166,10 @@ static bool openArchive(const char* path) {
 static void preload(void) {
 	const char* value = optionValue(environ_cb, "arq_psx_cd_preload");
 	// (a disc unpacked into RAM is there already)
-	if (archive && (archiveMode(archive) == ARCHIVE_RAM || archiveMode(archive) == ARCHIVE_RAM_COMPRESSED)) return;
-	if (psx->disc && value && !strcmp(value, "On") && !discPreload(psx->disc)) {
+	psx->discInMemory = archive && (archiveMode(archive) == ARCHIVE_RAM || archiveMode(archive) == ARCHIVE_RAM_COMPRESSED);
+	if (psx->discInMemory || !psx->disc || !value || strcmp(value, "On")) return;
+	psx->discInMemory = discPreload(psx->disc);
+	if (!psx->discInMemory) {
 		log_cb(RETRO_LOG_WARN, "arqPSX: not enough memory to preload the disc; it's read as it goes\n");
 	}
 }
@@ -183,6 +186,7 @@ static bool setEject(bool eject) {
 	if (eject) {
 		cdromSetDisc(psx, NULL, true);
 	} else {
+		discAheadSet(NULL);
 		discClose(psx->disc);
 		psx->disc = discOpenIndex(gamePath, discIndex);
 		preload();
@@ -1434,6 +1438,7 @@ void retro_unload_game(void) {
 	// psx is already NULL. Stop and join the renderer while its owner still exists.
 	gpuGlStop(psx);
 	if (psx->board) arcadeUnload(psx);
+	discAheadSet(NULL);
 	discClose(psx->disc);
 	free(psx->exe);
 	jitFree(psx);

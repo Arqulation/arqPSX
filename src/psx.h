@@ -316,6 +316,7 @@ struct Psx {
 	uint8_t codePage[RAM_MAX >> CODE_SHIFT];  // 64-byte pieces of RAM the Fast mode's recompiled code came from
 	struct Sio sio;
 	struct Disc* disc;
+	bool discInMemory;  // (no need to read ahead, disc-ahead.h)
 	bool board;  // it's an arcade board's (arcade/board.h), not a console: one of these is around it
 	struct Sys573* sys573;
 	struct Sys11* sys11;

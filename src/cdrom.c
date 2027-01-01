@@ -77,6 +77,7 @@
 #include <string.h>
 #include "psx.h"
 #include "disc.h"
+#include "disc-ahead.h"
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -1052,7 +1053,7 @@ static void HandlePlayRead(void)
   
  }
 
- discReadRaw(Cur_CDIF, CurSector, read_buf);	// FIXME: error out on error.
+ discAheadRaw(Cur_CDIF, CurSector, read_buf);	// FIXME: error out on error.
  DecodeSubQ(read_buf + 2352);
 
  if(SubQBuf_Safe[1] == 0xAA && (DriveStatus == DS_PLAYING || (DriveStatus == DS_READING && !(SubQBuf_Safe[0] & 0x40) && (Mode & MODE_CDDA))))
@@ -1271,6 +1272,9 @@ static void HandlePlayRead(void)
  {
   if(CurSector >= (SeekTarget + (HoldLogicalPos ? 2 : 0)))
    CurSector = MAX(-150, CurSector - 9);
+		// Paused past the target, the drive steps back to it, 8 sectors at a time
+		if(CurSector > SeekTarget)
+			discAheadBack(CurSector, 8, SeekTarget - 9);
  }
  else
   SectorsRead++;
@@ -1880,6 +1884,7 @@ static void PreSeekHack(int32_t target)
 {
  uint8_t pwbuf[96];
  int max_try = 32;
+ const int32_t first = target;
 
  CurSector = target;	// If removing/changing this, take into account how it will affect ReadN/ReadS/Play/etc command calls that interrupt a seek.
  SeekRetryCounter = 128;
@@ -1887,8 +1892,10 @@ static void PreSeekHack(int32_t target)
  // If removing this SubQ reading bit, think about how it will interact with a Read command of data(or audio :b) sectors when Mode bit0 is 1.
  do
  {
-  discReadPw(Cur_CDIF, target++, pwbuf);
+		discAheadPw(Cur_CDIF, target++, pwbuf);
  } while(!DecodeSubQ(pwbuf) && --max_try > 0);
+
+ discAheadSeek(first);
 }
 
 /*
@@ -2777,6 +2784,7 @@ bool cdromDmaCanRead(struct Psx* p) {
 }
 
 void cdromSetDisc(struct Psx* p, struct Disc* disc, bool trayOpen) {
+ discAheadSet(trayOpen || p->discInMemory ? NULL : disc);
  // Audio-only discs must not receive a synthetic PlayStation ID. The BIOS
  // uses GetID's audio flag to enter its player instead of trying ISO reads.
  bool data = false;

@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "disc.h"
+#include "disc-ahead.h"
 #include "state-check.h"
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); exit(1); } } while (0)
@@ -60,6 +61,7 @@ static struct Disc* makeDisc(void) {
 
 static void removeDisc(struct Disc* disc) {
 	char path[300];
+	discAheadSet(NULL);
 	discClose(disc);
 	snprintf(path, sizeof path, "%s/test.bin", folder);
 	unlink(path);

@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include "psx.h"
 #include "disc.h"
+#include "disc-ahead.h"
 #include "libretro.h"
 
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); exit(1); } } while (0)
@@ -185,6 +186,7 @@ int main(void) {
 	CHECK(llabs(rawNormal - rawFast) < 256, "raw-sector streams retain normal pacing at 16x");
 	(void) readSectors(disc, 16, 0x80, 50000, false);
 	(void) readSectors(disc, 16, 0x80, 0, true);
+	discAheadSet(NULL);
 	discClose(disc);
 	unlink(exe); unlink(bin); unlink(cue);
 	char cache[512]; snprintf(cache, sizeof cache, "%s/arqPSX/cache", folder); rmdir(cache);

@@ -44,6 +44,7 @@ add_library(arq_psx STATIC
 	src/bios-image.c
 	src/bus.c
 	src/cdrom.c
+	src/disc-ahead.c
 	src/cheat.c
 	src/cpu.c
 	src/dma.c
@@ -162,6 +163,10 @@ set_target_properties(spu-timing-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKE
 add_executable(spu-batch-test EXCLUDE_FROM_ALL tests/spu-batch.c)
 target_link_libraries(spu-batch-test PRIVATE arq_psx)
 set_target_properties(spu-batch-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
+
+add_executable(disc-ahead-test EXCLUDE_FROM_ALL tests/disc-ahead.c)
+target_link_libraries(disc-ahead-test PRIVATE arq_psx)
+set_target_properties(disc-ahead-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
 add_executable(state-layout-test EXCLUDE_FROM_ALL tests/state-layout.c)
 target_link_libraries(state-layout-test PRIVATE arq_psx)
 set_target_properties(state-layout-test PROPERTIES LINKER_LANGUAGE ${ARQ_PSX_LINKER_LANGUAGE})
@@ -217,6 +222,7 @@ add_test(NAME gpu-progressive COMMAND gpu-progressive-test)
 add_test(NAME gpu-threads COMMAND gpu-threads-test)
 add_test(NAME spu-timing COMMAND spu-timing-test)
 add_test(NAME spu-batch COMMAND spu-batch-test)
+add_test(NAME disc-ahead COMMAND disc-ahead-test)
 add_test(NAME state-layout COMMAND state-layout-test)
 add_test(NAME cheat-code COMMAND cheat-code-test)
 if(TARGET hardware-unload-test)
