@@ -206,62 +206,6 @@ static bool idleAddress(const struct Psx* p, uint32_t a) {
 	       phys == 0x1F801800 || phys == 0x1F801803;     // the CD-ROM's status and interrupt flags
 }
 
-// The Fast mode: a loop's branch back with every register (and the load in flight) as when jitLoop
-// last looked (64 times round before, or 4 for a loop seen waiting) and no event between is a loop
-// waiting (for an interrupt's write, or a device register's change). With its stack frame as it was
-// too, the time goes on to just before the next event (the next line edge when it read a device);
-// with one word of the frame counting down (a timeout or delay), as many more stretches as take the
-// count no closer than 8 steps to 0 go by at once, the count with them.
-void jitLoop(struct Psx* p, struct Block* b) {
-	struct Jit* j = p->jit;
-	// (by the block's address: its index hangs on the order blocks were compiled in, which differs when
-	// frames are run again from states)
-	struct LoopSeen* s = &j->loops[b->pc >> 2 & 15];
-	uint32_t regs[36], stack[32];
-	memcpy(regs, p->cpu.r, 34 * 4);
-	regs[34] = p->cpu.ldReg;
-	regs[35] = p->cpu.ldReg == 34 ? 0 : p->cpu.ldValue;
-	uint32_t sp = p->cpu.r[29], phys = sp & 0x1FFFFFFF;
-	uint8_t* frame = NULL;
-	if ((sp >> 29 == 0 || sp >> 29 == 4 || sp >> 29 == 5) && phys < 0x800000 && !(sp & 3)) frame = p->ram + (phys & p->ramMask);
-	if (frame && (phys & p->ramMask) + sizeof stack > p->ramMask + 1) frame = NULL;
-	if (frame) memcpy(stack, frame, sizeof stack);
-	bool same = frame && s->pc == b->pc && p->cycles - s->at < 1 << 16 && !memcmp(s->regs, regs, sizeof regs);
-	if (same && s->events == p->eventCount) {
-		int64_t to = p->nextEvent - 1, stretch = p->cycles - s->at;
-		if (s->io != p->ioReads && p->gpu.edgeAt < to) to = p->gpu.edgeAt;
-		int changed = 0, w = 0;
-		for (int i = 0; i < 32; i++) {
-			if (stack[i] != s->stack[i]) {
-				changed++;
-				w = i;
-			}
-		}
-		if (!changed) {
-			if (to > p->cycles) p->cycles = to;
-		} else if (changed == 1 && stretch > 0) {
-			int32_t now = (int32_t) stack[w], step = (int32_t) s->stack[w] - now;
-			int64_t n = (to - p->cycles) / stretch;
-			if (step > 0 && now > 8 * step && (now - 8 * step) / step < n) n = (now - 8 * step) / step;
-			if (step > 0 && now > 8 * step && n > 0) {
-				stack[w] = (uint32_t) (now - (int32_t) n * step);
-				memcpy(frame + 4 * w, &stack[w], 4);
-				psxCodeWrite(p, (phys & p->ramMask) + 4 * w);
-				p->cycles += n * stretch;
-			}
-		}
-	}
-	// (waiting, it looks again 4 times round on, to see a stretch with no event)
-	if (same) b->loopTicks = 60;
-	s->block = b;
-	s->pc = b->pc;
-	s->events = p->eventCount;
-	s->io = p->ioReads;
-	s->at = p->cycles;
-	memcpy(s->regs, regs, sizeof regs);
-	memcpy(s->stack, stack, sizeof stack);
-}
-
 // An idle loop's way back to itself: the second time round with no psxEvents between, each time
 // round takes as many cycles and reads the same, so the count goes on to just before the next event,
 // in whole times round.
@@ -355,15 +299,6 @@ static void newChunk(struct Jit* j) {
 	j->used = j->chunkEnd;
 }
 
-// Whether a block ends with a branch that can go back to it or before (a loop the backend counts the
-// times round of)
-static bool goesBack(const struct Block* b) {
-	if (!b->delay || b->count < 2) return false;
-	uint32_t pc = b->pc + 4 * (uint32_t) (b->count - 2), instr = b->words[b->count - 2];
-	int op = instr >> 26;
-	return op != 0x00 && op != 0x02 && op != 0x03 && pc + 4 + ((uint32_t) (int32_t) (int16_t) instr << 2) <= pc;
-}
-
 static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, bool mayFlush) {
 	struct Cpu* c = &p->cpu;
 	j->hint = c->r;
@@ -386,7 +321,6 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	b->exitSite[0] = b->exitSite[1] = NULL;
 	b->inHead = -1;
 	b->idle = false;
-	b->loopTicks = 0;
 	b->compiledAt = p->cycles;
 	for (uint32_t a = pc; b->count < BLOCK_MAX - 1; a += 4) {
 		if (!(b->uncached ? romUncached(p, a) : fetchable(p, a)) || (a != pc && special(p, a))) break;
@@ -463,7 +397,7 @@ static struct Block* compileBlock(struct Psx* p, struct Jit* j, uint32_t pc, boo
 	}
 	// Checked only when the cache holds its first line as compiled
 	b->checked = c->icacheChanges - !lineHeld(c, b, 0);
-	if (b->idleCompiled || (b->fast && goesBack(b))) {
+	if (b->idleCompiled) {
 		if (j->roundCount == j->roundSize) {
 			int size = j->roundSize ? 2 * j->roundSize : 1024;
 			int32_t* rounds = realloc(j->rounds, (size_t) size * sizeof *rounds);
@@ -830,19 +764,16 @@ void jitClaimFaults(struct Psx* p) {
 #endif
 }
 
-// Each block's times round start again from 0, an idle loop turned off is on again, and the loops last
-// seen going round are forgotten, as are where the last run stopped in a block (it starts from a block of
-// its own) and the lines keepCached left in the cache (the blocks run linked again): what follows
-// depends only on the state.
+// An idle loop turned off is on again, and the one last seen going round is forgotten, as are where the
+// last run stopped in a block (it starts from a block of its own) and the lines keepCached left in the
+// cache (the blocks run linked again): what follows depends only on the state.
 void jitForgetLoops(struct Psx* p) {
 	struct Jit* j = p->jit;
 	if (!j) return;
-	memset(j->loops, 0, sizeof j->loops);
 	j->idleBlock = NULL;
 	j->resumeBlock = NULL;
 	for (int i = 0; i < j->roundCount; i++) {
 		struct Block* b = &j->blocks[j->rounds[i]];
-		b->loopTicks = 0;
 		b->idle = b->idleCompiled;
 	}
 	memset(j->staleLine, 0, sizeof j->staleLine);
@@ -862,7 +793,6 @@ void jitFlush(struct Psx* p) {
 	j->roundCount = 0;
 	j->resumeBlock = NULL;
 	j->idleBlock = NULL;
-	memset(j->loops, 0, sizeof j->loops);
 	j->stats[5]++;
 	stubs(p, j);
 }

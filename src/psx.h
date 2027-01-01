@@ -251,11 +251,10 @@ struct Psx {
 		int64_t at;
 	} poll[2][4];
 	uint8_t pollNext[2];
-	uint32_t ioReads;  // device register reads (the Fast mode's waiting loops see one go by)
 	bool dmaWriting;  // RAM's being written by DMA (or a state, or a cheat), not the CPU
 	// The frontend runs frames again from states (run-ahead, rewind, netplay's rollbacks), so a run from a
-	// state must go the same each time: the Fast mode's loop records are kept by address, not by block, and
-	// forgotten at saves too; keepCached, which hangs on when blocks were compiled, is off
+	// state must go the same each time: what the polls saw is forgotten at saves too, and keepCached, which
+	// hangs on when blocks were compiled, is off
 	bool replayed;
 	int64_t pgxpKeptAt;  // the cycle of the state PGXP's values were kept for
 	uint32_t skipPc;  // the instruction the last skip was at, and the cycle it went to

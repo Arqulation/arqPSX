@@ -42,7 +42,7 @@ enum { SLOW_OPS = (sizeof(struct SlowOp) + sizeof(struct Op) - 1) / sizeof(struc
 #define OTHERS(X) \
 	X(ENTER) X(NONE) X(CYCLES) X(JUMP) X(COMMIT) X(SET) X(ADD) X(SUB) X(ADDI) X(MFHI) X(WAIT) X(MTHI) X(MULT) X(MULTU) X(DIV) \
 	X(LWL) X(LWR) X(SWL) X(SWR) X(LWC2) X(SWC2) X(GTE) X(MFC2) X(CFC2) X(MTC2) X(CTC2) \
-	X(HELPER) X(SLOW) X(NEXT) X(JALR) X(BNEXT) X(BNEXT_ROUND) X(BNEXT_FAR) X(IDLE) X(ROUND) X(EXIT) X(FAR) X(JR) X(DISPATCH) X(LEAVE)
+	X(HELPER) X(SLOW) X(NEXT) X(JALR) X(BNEXT) X(BNEXT_ROUND) X(BNEXT_FAR) X(IDLE) X(EXIT) X(FAR) X(JR) X(DISPATCH) X(LEAVE)
 
 enum {
 #define X(N, ...) OP_##N, OP_##N##_ROUND, OP_NEXT_##N,
@@ -197,7 +197,7 @@ DISPATCH:
 	goto LEAVE;
 
 	// A block's branch after its delay slot: taken, on to the next operation, otherwise c on. With ROUND
-	// what comes first is a loop's count of its times round.
+	// what comes first is an idle loop's look.
 #define X(N, taken) \
 N: \
 	COUNT(); \
@@ -241,16 +241,6 @@ IDLE: {
 		CYCLES_OUT();
 		jitIdle(p, b, limit);
 		CYCLES_IN();
-	}
-	NEXT_OP();
-}
-ROUND: {
-	COUNT();
-	struct Block* b = &j->blocks[op->imm];
-	if (RARE(!(++b->loopTicks & 63))) {
-		CYCLES_OUT();
-		jitLoop(p, b);
-		LIMIT();
 	}
 	NEXT_OP();
 }
@@ -725,11 +715,9 @@ static void putEnd(struct Row* w, int skip, bool far) {
 		putExit(w, 0, target, skip, far, count);
 		return;
 	}
-	bool rounds = target <= pc && !b->balanced, first = b->idle || rounds;
-	struct Op* o = put(w, far ? OP_BNEXT_FAR : (w->late ? condition(instr) : OP_BNEXT) + first, instr >> 21 & 31, instr >> 16 & 31, 0, target);
+	struct Op* o = put(w, far ? OP_BNEXT_FAR : (w->late ? condition(instr) : OP_BNEXT) + b->idle, instr >> 21 & 31, instr >> 16 & 31, 0, target);
 	o->count = count;
 	if (b->idle) put(w, OP_IDLE, 0, 0, 0, index);
-	if (rounds) put(w, OP_ROUND, 0, 0, 0, index);
 	putExit(w, 0, target, skip, far, 0);
 	o->c = (uint8_t) (w->p - o);
 	putExit(w, 1, after, skip, far, 0);

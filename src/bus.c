@@ -24,7 +24,6 @@ static inline bool onBoardHigh(const struct Psx* p, uint32_t a) {
 // An arcade board's expansion bus: 16 bits wide, a word taking two goes at it
 static __attribute__((noinline, cold)) uint32_t boardRead(struct Psx* p, uint32_t a, int size) {
 	if (p->cycles >= p->nextEvent) psxEvents(p);
-	p->ioReads++;
 	p->cycles += size == 4 ? 14 : 7;
 	p->boardLanes = size == 1 ? (uint8_t) (1 << (a & 1)) : 3;
 	if (size == 4) return boardIn(p, a) | (uint32_t) boardIn(p, a + 2) << 16;
@@ -46,7 +45,6 @@ static __attribute__((noinline, cold)) void boardWrite(struct Psx* p, uint32_t a
 
 static uint32_t ioRead(struct Psx* p, uint32_t a, int size) {
 	uint32_t v = ioReadInner(p, a, size);
-	p->ioReads++;
 	if (p->traceIo > 0) {
 		p->traceIo--;
 		fprintf(stderr, "io r%d %08x = %08x pc %08x at %lld sr %x\n", size * 8, a, v, p->cpu.pc, (long long) (p->cycles - p->frameStart), p->cpu.sr & 0xFF);
